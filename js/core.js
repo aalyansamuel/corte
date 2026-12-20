@@ -1,0 +1,198 @@
+// Estado global, modelo del proyecto, historial, almacenamiento y utilidades de interfaz.
+// dentro de Claude (artefacto) la red, el micrófono y las descargas directas están limitados
+export const IN_CLAUDE = typeof window.claude?.use === 'function' || /claude/i.test(location.hostname);
+
+export const S = {
+  project: null,        // proyecto abierto
+  media: new Map(),     // id -> registro de medio (con blob, url, duración…)
+  t: 0,                 // posición del cabezal (s)
+  playing: false,
+  sel: null,            // { k: 'main'|'ovl'|'aud', id }
+  pps: 64,              // píxeles por segundo en la línea de tiempo
+  hist: [], fut: [],
+};
+
+// ---------- eventos ----------
+const listeners = {};
+export const bus = {
+  on(ev, fn) { (listeners[ev] ||= []).push(fn); },
+  emit(ev, data) { for (const fn of listeners[ev] || []) { try { fn(data); } catch (e) { console.error(e); } } },
+};
+
+// ---------- utilidades ----------
+export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+export const lerp = (a, b, p) => a + (b - a) * p;
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const $ = (s, r = document) => r.querySelector(s);
+export function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+export function fmt(t) { t = Math.max(0, t || 0); const m = Math.floor(t / 60), s = Math.floor(t % 60); return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0'); }
+export function fmtS(t) { return (Math.round(t * 10) / 10).toFixed(1).replace('.', ',') + ' s'; }
+export function fmtBytes(b) { if (b > 1e9) return (b / 1e9).toFixed(2).replace('.', ',') + ' GB'; if (b > 1e6) return (b / 1e6).toFixed(1).replace('.', ',') + ' MB'; return Math.max(1, Math.round(b / 1e3)) + ' KB'; }
+export function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === false || v == null) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(e.style, v);
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'text') e.textContent = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return e;
+}
+const NS = 'http://www.w3.org/2000/svg';
+export function icon(name) { const s = document.createElementNS(NS, 'svg'); s.setAttribute('class', 'i'); const u = document.createElementNS(NS, 'use'); u.setAttribute('href', '#i-' + name); s.append(u); return s; }
+
+// ---------- audio compartido ----------
+let _ac = null, unlocked = false;
+export function ac() { if (!_ac) _ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); return _ac; }
+export function unlockAudio() {
+  const c = ac();
+  if (c.state !== 'running') c.resume().catch(() => {});
+  if (unlocked) return; unlocked = true;
+  try { if (navigator.audioSession) { navigator.audioSession.type = 'playback'; return; } } catch {}
+  try { // iPhone en modo silencio (iOS antiguos): un <audio> mudo activa la sesión de reproducción
+    const n = 8000, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf), w = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+    w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+    const a = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }))); a.loop = true; a.volume = 0.01; a.setAttribute('playsinline', ''); a.play().catch(() => {});
+  } catch {}
+}
+
+// ---------- modelo ----------
+export const RATIOS = { '9:16': [9, 16], '4:5': [4, 5], '1:1': [1, 1], '3:4': [3, 4], '16:9': [16, 9], '4:3': [4, 3], '21:9': [21, 9] };
+export function canvasSize(ratio, short) {
+  const [a, b] = RATIOS[ratio] || [9, 16];
+  const even = (x) => Math.max(2, Math.round(x / 2) * 2);
+  return a <= b ? [even(short), even(short * b / a)] : [even(short * a / b), even(short)];
+}
+export function nearestRatio(w, h) {
+  let best = '9:16', bd = 1e9; const r = w / h;
+  for (const [k, [a, b]] of Object.entries(RATIOS)) { const d = Math.abs(Math.log(r / (a / b))); if (d < bd) { bd = d; best = k; } }
+  return best;
+}
+export function newProject() {
+  const d = new Date();
+  return { id: uid(), v: 1, name: 'Proyecto ' + d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }),
+    created: Date.now(), updated: Date.now(), ratio: '9:16', bg: { mode: 'blur', color: '#000000' }, main: [], ovl: [], aud: [],
+    exp: { res: 1080, fps: 30, q: 'max', codec: 'avc', mbps: 0 } };
+}
+const baseVisual = () => ({ speed: 1, vol: 1, mute: false, fadeIn: 0, fadeOut: 0, x: 0, y: 0, scale: 1, rot: 0, flip: false, fit: 'contain', filter: 'none', fint: 1, adj: {}, kb: 0, anIn: 'none', anOut: 'none', anDur: 0.5, op: 1 });
+export function mkClip(m) {
+  return { id: uid(), mid: m.id, kind: m.kind, in: 0, out: m.kind === 'video' ? m.dur : 3, ...baseVisual(), tr: { type: 'none', dur: 0.5 } };
+}
+export function mkOverlayMedia(m, start) { return { ...mkClip(m), type: 'media', start, scale: 0.55, fit: 'contain', anIn: 'fade', anOut: 'fade', anDur: 0.3 }; }
+export function mkText(start, text = 'Escribe aquí') {
+  return { id: uid(), type: 'text', start, dur: 3, x: 0, y: 0, scale: 1, rot: 0, op: 1, anIn: 'fade', anOut: 'fade', anDur: 0.4,
+    text, font: 'Montserrat', weight: 800, italic: false, upper: false, size: 0.075, color: '#ffffff', align: 'center', spacing: 0,
+    stroke: 0, strokeColor: '#000000', bgMode: 'none', bgColor: '#000000', shadow: true };
+}
+export function mkSticker(start, emoji) { return { id: uid(), type: 'sticker', start, dur: 3, x: 0, y: 0, scale: 1, rot: 0, op: 1, anIn: 'pop', anOut: 'fade', anDur: 0.35, emoji, size: 0.22 }; }
+export function mkSong(start, dur, meta) { return { id: uid(), type: 'song', start, dur, x: 0, y: 0.28, scale: 1, rot: 0, op: 1, anIn: 'pop', anOut: 'fade', anDur: 0.35, title: meta.title || 'Canción', artist: meta.artist || '', artMid: meta.artMid || null, style: 'card' }; }
+export function mkAudio(m, start) { return { id: uid(), mid: m.id, start, in: 0, dur: m.dur, speed: 1, vol: 1, fadeIn: 0, fadeOut: 0, name: m.name, src: m.src || 'file' }; }
+
+export const clipDur = (c) => Math.max(0.05, (c.out - c.in) / (c.kind === 'image' ? 1 : c.speed || 1));
+export const ovDur = (o) => (o.type === 'media' ? clipDur(o) : o.dur);
+export function trDurAt(main, i, d0, d1) {
+  const c = main[i]; if (!c || !c.tr || c.tr.type === 'none' || i >= main.length - 1) return 0;
+  return clamp(c.tr.dur, 0.1, Math.min(d0, d1) / 2);
+}
+export function layoutMain(p = S.project) {
+  const L = []; let t = 0; const ds = p.main.map(clipDur);
+  p.main.forEach((c, i) => {
+    const d = ds[i], tr = i < ds.length - 1 ? trDurAt(p.main, i, d, ds[i + 1]) : 0;
+    L.push({ c, i, start: t, end: t + d, d, tr });
+    t += d - tr;
+  });
+  return L;
+}
+export function mainEnd(p = S.project) { const L = layoutMain(p); return L.length ? L[L.length - 1].end : 0; }
+export function projDur(p = S.project) {
+  if (!p) return 0;
+  let d = mainEnd(p);
+  for (const o of p.ovl) d = Math.max(d, o.start + ovDur(o));
+  if (!p.main.length && !p.ovl.length) for (const a of p.aud) d = Math.max(d, a.start + a.dur);
+  return d;
+}
+// clips principales visibles en t (dos durante una transición)
+export function activeMain(t, L = layoutMain()) {
+  if (!L.length) return null;
+  const T = L[L.length - 1].end; t = clamp(t, 0, T - 1e-4);
+  for (let k = 0; k < L.length; k++) {
+    const e = L[k];
+    if (t >= e.start && t < e.end) {
+      const n = L[k + 1];
+      if (n && e.tr > 0 && t >= n.start) return { a: e, b: n, p: clamp((t - n.start) / e.tr, 0, 1), type: e.c.tr.type };
+      return { a: e, b: null, p: 0 };
+    }
+  }
+  return { a: L[L.length - 1], b: null, p: 0 };
+}
+export function findSel(sel = S.sel) {
+  const p = S.project; if (!sel || !p) return null;
+  const list = sel.k === 'main' ? p.main : sel.k === 'ovl' ? p.ovl : p.aud;
+  const i = list.findIndex((x) => x.id === sel.id);
+  return i < 0 ? null : { item: list[i], list, i, k: sel.k };
+}
+export function select(sel) { S.sel = sel && findSel(sel) ? sel : null; bus.emit('select'); }
+
+// ---------- historial ----------
+let pending = false, pendT = 0;
+export function touch() {
+  if (!pending) { S.hist.push(JSON.stringify(S.project)); if (S.hist.length > 80) S.hist.shift(); S.fut.length = 0; pending = true; }
+  clearTimeout(pendT); pendT = setTimeout(() => (pending = false), 450);
+}
+function restore(json) { S.project = JSON.parse(json); if (S.sel && !findSel(S.sel)) S.sel = null; changed(); bus.emit('select'); }
+export function undo() { if (!S.hist.length) return; pending = false; S.fut.push(JSON.stringify(S.project)); restore(S.hist.pop()); }
+export function redo() { if (!S.fut.length) return; pending = false; S.hist.push(JSON.stringify(S.project)); restore(S.fut.pop()); }
+const saveSoon = debounce(() => saveProject(S.project), 700);
+export function changed() { if (!S.project) return; S.project.updated = Date.now(); bus.emit('change'); saveSoon(); }
+
+// ---------- IndexedDB ----------
+let dbp = null;
+function idb() {
+  return (dbp ||= new Promise((res, rej) => {
+    if (!('indexedDB' in window)) return rej(new Error('sin IndexedDB'));
+    const r = indexedDB.open('corte', 2);
+    r.onupgradeneeded = () => { const d = r.result; for (const n of ['proj', 'media']) if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: 'id' }); if (!d.objectStoreNames.contains('blob')) d.createObjectStore('blob'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+}
+async function op(store, mode, fn) {
+  const d = await idb();
+  return new Promise((res, rej) => { const tx = d.transaction(store, mode); const r = fn(tx.objectStore(store)); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); });
+}
+export const db = {
+  put: (s, v, k) => op(s, 'readwrite', (o) => (k === undefined ? o.put(v) : o.put(v, k))),
+  get: (s, k) => op(s, 'readonly', (o) => o.get(k)),
+  all: (s) => op(s, 'readonly', (o) => o.getAll()),
+  keys: (s) => op(s, 'readonly', (o) => o.getAllKeys()),
+  del: (s, k) => op(s, 'readwrite', (o) => o.delete(k)),
+};
+let saveWarned = false;
+export async function saveProject(p) {
+  if (!p) return;
+  try { await db.put('proj', { id: p.id, name: p.name, updated: p.updated, dur: projDur(p), thumb: p.thumb || null, data: JSON.parse(JSON.stringify(p)) }); }
+  catch (e) { if (!saveWarned) { saveWarned = true; toast('No se pudo guardar el borrador en este navegador'); } console.warn(e); }
+}
+
+// ---------- interfaz: avisos y diálogos ----------
+let toastT = 0;
+export function toast(msg, ms = 2400) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms); }
+export function busy(msg) { const b = $('#busy'); if (!b) return; b.textContent = msg || ''; b.style.display = msg ? 'block' : 'none'; }
+export function dialog({ title = '', text = '', input = null, buttons = [{ label: 'Aceptar', value: true, acc: true }] }) {
+  return new Promise((res) => {
+    const m = $('#modal'); $('#mT').textContent = title; $('#mP').textContent = text; const x = $('#mX'); x.innerHTML = '';
+    let inp = null;
+    if (input != null) { inp = h('input', { class: 'inp', value: input, maxlength: 80 }); x.append(inp); setTimeout(() => { inp.focus(); inp.select(); }, 60); }
+    const a = $('#mA'); a.innerHTML = '';
+    const done = (v) => { m.style.display = 'none'; res(inp ? (v ? inp.value.trim() : null) : v); };
+    for (const b of buttons) a.append(h('button', { class: 'btn sm' + (b.acc ? ' acc' : ''), style: b.danger ? { background: 'var(--red)', color: '#fff' } : null, onclick: () => done(b.value) }, b.label));
+    if (inp) inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') done(true); });
+    m.style.display = 'flex';
+  });
+}
+export const confirmDlg = (title, text, ok = 'Aceptar', danger = false) => dialog({ title, text, buttons: [{ label: 'Cancelar', value: false }, { label: ok, value: true, acc: !danger, danger }] });
+export const promptDlg = (title, value) => dialog({ title, input: value, buttons: [{ label: 'Cancelar', value: false }, { label: 'Guardar', value: true, acc: true }] });

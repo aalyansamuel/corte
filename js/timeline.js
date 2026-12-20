@@ -1,0 +1,241 @@
+// Línea de tiempo estilo CapCut: cabezal fijo en el centro, desplazamiento nativo, pellizco para zoom,
+// tiradores para recortar y arrastre para mover superposiciones y audio.
+import { S, bus, layoutMain, projDur, mainEnd, ovDur, clamp, touch, changed, select, findSel, fmt } from './core.js';
+import { seek, pause } from './player.js';
+
+let wrap, sc, sp, cv, ctx, vw = 0, vh = 0, dpr = 1, lastSet = -1, raf = 0;
+const RULER = 22, MAIN_Y = 30, MAIN_H = 54, HANDLE = 14;
+const COLORS = { text: '#7c5cff', sticker: '#ff9f0a', song: '#ff375f', media: '#0a84ff' };
+let geo = { rows: [], arows: [], rowH: 24, arowH: 28, oy: 0, ay: 0 };
+export const TL = { onTapAdd: null, onTapTransition: null };
+
+export function initTimeline() {
+  wrap = document.getElementById('tl'); sc = document.getElementById('tlS'); sp = document.getElementById('tlSp'); cv = document.getElementById('tlC'); ctx = cv.getContext('2d');
+  new ResizeObserver(resize).observe(wrap);
+  sc.addEventListener('scroll', onScroll, { passive: true });
+  sc.addEventListener('touchstart', onTouchStart, { passive: false });
+  sc.addEventListener('touchmove', onTouchMove, { passive: false });
+  sc.addEventListener('touchend', onTouchEnd, { passive: false });
+  sc.addEventListener('touchcancel', onTouchEnd, { passive: false });
+  sc.addEventListener('pointerdown', onPointerDown);
+  sc.addEventListener('wheel', (e) => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoomBy(Math.exp(-e.deltaY / 200)); } }, { passive: false });
+  for (const ev of ['change', 'select', 'media']) bus.on(ev, () => { updateSpacer(); draw(); });
+  bus.on('time', () => { syncScroll(); draw(); });
+}
+function resize() {
+  dpr = Math.min(3, window.devicePixelRatio || 1); vw = wrap.clientWidth; vh = wrap.clientHeight;
+  cv.width = Math.round(vw * dpr); cv.height = Math.round(vh * dpr); updateSpacer(); syncScroll(); draw();
+}
+export function updateSpacer() { if (!sp || !S.project) return; sp.style.width = Math.ceil(projDur() * S.pps + vw) + 'px'; }
+export function syncScroll() {
+  if (!sc || !S.project) return; const want = Math.round(S.t * S.pps);
+  if (Math.abs(sc.scrollLeft - want) >= 1) { lastSet = want; sc.scrollLeft = want; lastSet = sc.scrollLeft; }
+}
+function onScroll() {
+  if (Math.abs(sc.scrollLeft - lastSet) < 1.5) { draw(); return; }
+  lastSet = -1;
+  if (S.playing) pause();
+  seek(sc.scrollLeft / S.pps);
+}
+export function zoomBy(f) { S.pps = clamp(S.pps * f, 6, 600); updateSpacer(); syncScroll(); draw(); }
+export function fitZoom() { const T = projDur(); if (T > 0 && vw) S.pps = clamp((vw * 0.8) / T, 6, 220); updateSpacer(); syncScroll(); draw(); }
+
+const X = (t) => t * S.pps - sc.scrollLeft + vw / 2;
+const T_ = (x) => (x + sc.scrollLeft - vw / 2) / S.pps;
+function rowsFor(list, st, du) {
+  const ends = [], pos = new Map();
+  for (const it of [...list].sort((a, b) => st(a) - st(b))) {
+    let r = ends.findIndex((e) => e <= st(it) + 1e-6); if (r < 0) { r = ends.length; ends.push(0); }
+    ends[r] = st(it) + du(it); pos.set(it.id, r);
+  }
+  return { n: ends.length, pos };
+}
+function layout() {
+  const p = S.project;
+  const o = rowsFor(p.ovl, (x) => x.start, ovDur), a = rowsFor(p.aud, (x) => x.start, (x) => x.dur);
+  const top = MAIN_Y + MAIN_H + 10, avail = vh - top - 8, want = o.n * 26 + a.n * 30;
+  const k = want > avail ? Math.max(0.55, avail / want) : 1;
+  geo = { o, a, rowH: 24 * k, arowH: 28 * k, oy: top, ay: top + o.n * 26 * k };
+}
+function rects() {
+  const p = S.project, out = [], L = layoutMain();
+  L.forEach((e, i) => { const nx = L[i + 1]; out.push({ k: 'main', id: e.c.id, item: e.c, t0: e.start, t1: nx ? nx.start : e.end, y: MAIN_Y, h: MAIN_H, e }); });
+  for (const it of p.ovl) out.push({ k: 'ovl', id: it.id, item: it, t0: it.start, t1: it.start + ovDur(it), y: geo.oy + geo.o.pos.get(it.id) * geo.rowH * 26 / 24, h: geo.rowH - 3 });
+  for (const it of p.aud) out.push({ k: 'aud', id: it.id, item: it, t0: it.start, t1: it.start + it.dur, y: geo.ay + geo.a.pos.get(it.id) * geo.arowH * 30 / 28, h: geo.arowH - 3 });
+  return out;
+}
+
+// ---------- dibujo ----------
+export function draw() { if (!raf) raf = requestAnimationFrame(paint); }
+function rr(x, y, w, h, r) { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); }
+function paint() {
+  raf = 0; if (!S.project || !vw) return;
+  layout();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, vw, vh);
+  // regla
+  const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120], step = steps.find((s) => s * S.pps >= 64) || 300, T = projDur();
+  ctx.fillStyle = '#7d7d86'; ctx.font = '10px -apple-system,sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+  const t0 = Math.max(0, Math.floor(T_(0) / step) * step);
+  for (let t = t0; t <= T_(vw) && t <= T + step; t += step) {
+    const x = X(t); ctx.fillText(step < 1 && t % 1 ? '' : fmt(t), x, 10);
+    ctx.fillRect(x - 0.5, 17, 1, 4); const hx = X(t + step / 2); ctx.fillRect(hx - 0.5, 19, 1, 2);
+  }
+  const R = rects(), sel = S.sel;
+  for (const r of R) {
+    const x0 = X(r.t0), x1 = X(r.t1); if (x1 < -20 || x0 > vw + 20) continue;
+    const w = Math.max(2, x1 - x0 - (r.k === 'main' ? 2 : 1));
+    if (r.k === 'main') drawMain(r, x0, w);
+    else if (r.k === 'ovl') drawBar(r, x0, w, COLORS[r.item.type] || '#666', ovlLabel(r.item));
+    else drawAudio(r, x0, w);
+  }
+  // botón de transición entre clips y botón «+»
+  const L = layoutMain();
+  L.forEach((e, i) => {
+    if (i >= L.length - 1) return; const x = X(L[i + 1].start) - 1, y = MAIN_Y + MAIN_H / 2;
+    if (x < -20 || x > vw + 20) return;
+    ctx.fillStyle = e.c.tr.type !== 'none' ? '#ffd60a' : '#fff'; rr(x - 9, y - 9, 18, 18, 4); ctx.fill();
+    ctx.fillStyle = '#111'; ctx.beginPath(); ctx.moveTo(x - 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x - 5, y + 4.5); ctx.closePath(); ctx.moveTo(x + 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x + 5, y + 4.5); ctx.closePath(); ctx.fill();
+  });
+  const ax = X(mainEnd()) + 14;
+  ctx.fillStyle = '#fff'; rr(ax, MAIN_Y + MAIN_H / 2 - 17, 34, 34, 8); ctx.fill();
+  ctx.strokeStyle = '#000'; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(ax + 17, MAIN_Y + MAIN_H / 2 - 8); ctx.lineTo(ax + 17, MAIN_Y + MAIN_H / 2 + 8); ctx.moveTo(ax + 9, MAIN_Y + MAIN_H / 2); ctx.lineTo(ax + 25, MAIN_Y + MAIN_H / 2); ctx.stroke();
+  if (!S.project.main.length) { ctx.fillStyle = '#8e8e96'; ctx.textAlign = 'left'; ctx.font = '13px -apple-system,sans-serif'; ctx.fillText('Añade vídeos o fotos', ax + 44, MAIN_Y + MAIN_H / 2); }
+  // selección
+  const s = sel && R.find((r) => r.id === sel.id);
+  if (s) {
+    const x0 = X(s.t0), x1 = X(s.t1);
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; rr(x0, s.y - 1, x1 - x0, s.h + 2, 5); ctx.stroke();
+    for (const hx of [x0 - HANDLE + 2, x1 - 2]) { ctx.fillStyle = '#fff'; rr(hx, s.y - 1, HANDLE, s.h + 2, 4); ctx.fill(); ctx.fillStyle = '#333'; ctx.fillRect(hx + HANDLE / 2 - 1, s.y + s.h / 2 - 7, 2, 14); }
+    if (s.k === 'main') { ctx.fillStyle = 'rgba(0,0,0,.65)'; const lab = (Math.round((s.t1 - s.t0) * 10) / 10).toFixed(1).replace('.', ',') + ' s';
+    ctx.font = '600 10px -apple-system,sans-serif'; const lw = ctx.measureText(lab).width + 10; rr(x0 + 4, s.y + 3, lw, 15, 4); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.fillText(lab, x0 + 9, s.y + 11); }
+  }
+}
+function drawMain(r, x0, w) {
+  const c = r.item, rec = S.media.get(c.mid), y = r.y, hh = r.h;
+  ctx.save(); rr(x0, y, w, hh, 5); ctx.clip(); ctx.fillStyle = '#26262b'; ctx.fillRect(x0, y, w, hh);
+  const th = rec && rec.thumbImgs;
+  if (th && th.length) {
+    const ar = clamp((rec.w || 9) / (rec.h || 16), 0.56, 1.78), tw = hh * ar;
+    const xs = Math.max(x0, -tw), xe = Math.min(x0 + w, vw + tw);
+    for (let x = x0 + Math.floor((xs - x0) / tw) * tw; x < xe; x += tw) {
+      const src = c.kind === 'image' ? 0 : c.in + ((x + tw / 2 - x0) / S.pps) * c.speed;
+      let b = th[0]; for (const q of th) if (Math.abs(q.t - src) < Math.abs(b.t - src)) b = q;
+      const im = b.img; if (!im.naturalWidth) continue;
+      const s = Math.max(tw / im.naturalWidth, hh / im.naturalHeight);
+      ctx.drawImage(im, x + (tw - im.naturalWidth * s) / 2, y + (hh - im.naturalHeight * s) / 2, im.naturalWidth * s, im.naturalHeight * s);
+    }
+  }
+  const tags = [];
+  if (c.speed !== 1 && c.kind === 'video') tags.push(c.speed + 'x');
+  if (c.mute && c.kind === 'video') tags.push('🔇');
+  if (c.filter !== 'none') tags.push('✦');
+  if (tags.length) { ctx.font = '600 10px -apple-system,sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; const t = tags.join(' '), tw2 = ctx.measureText(t).width + 8; ctx.fillStyle = 'rgba(0,0,0,.6)'; rr(x0 + w - tw2 - 4, y + hh - 17, tw2, 14, 4); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillText(t, x0 + w - 8, y + hh - 10); }
+  ctx.restore();
+}
+function ovlLabel(o) { return o.type === 'text' ? 'T  ' + o.text.replace(/\n/g, ' ') : o.type === 'sticker' ? o.emoji : o.type === 'song' ? '♪  ' + o.title : (S.media.get(o.mid)?.name || 'Superposición'); }
+function drawBar(r, x0, w, col, label) {
+  ctx.save(); rr(x0, r.y, w, r.h, 5); ctx.fillStyle = col; ctx.fill(); ctx.clip();
+  if (r.item.type === 'media') { const rec = S.media.get(r.item.mid), im = rec?.thumbImgs?.[0]?.img; if (im && im.naturalWidth) { const s = r.h / im.naturalHeight; ctx.globalAlpha = 0.85; ctx.drawImage(im, x0, r.y, im.naturalWidth * s, r.h); ctx.globalAlpha = 1; } }
+  ctx.fillStyle = '#fff'; ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(label, Math.max(x0, 0) + 7, r.y + r.h / 2 + 0.5); ctx.restore();
+}
+function drawAudio(r, x0, w) {
+  const a = r.item, rec = S.media.get(a.mid);
+  ctx.save(); rr(x0, r.y, w, r.h, 5); ctx.fillStyle = '#16573f'; ctx.fill(); ctx.clip();
+  const pk = rec && rec.peaks;
+  if (pk) {
+    ctx.fillStyle = '#3ddc97'; const xs = Math.max(x0, 0), xe = Math.min(x0 + w, vw), mid = r.y + r.h / 2;
+    for (let x = xs; x < xe; x += 3) {
+      const st = a.in + ((x - x0) / S.pps) * (a.speed || 1), i = Math.floor(st * 50), v = pk[i] || 0;
+      let g = a.vol; if (a.fadeIn && (x - x0) / S.pps < a.fadeIn) g *= ((x - x0) / S.pps) / a.fadeIn; const rem = (x0 + w - x) / S.pps; if (a.fadeOut && rem < a.fadeOut) g *= rem / a.fadeOut;
+      const hh = Math.max(1, v * Math.min(1, g) * (r.h - 8)); ctx.fillRect(x, mid - hh / 2, 2, hh);
+    }
+  }
+  ctx.fillStyle = '#eafff4'; ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText('♪ ' + (a.name || 'Audio'), Math.max(x0, 0) + 7, r.y + 3); ctx.restore();
+}
+
+// ---------- gestos ----------
+function hit(x, y) {
+  const R = rects(), sel = S.sel && R.find((r) => r.id === S.sel.id);
+  if (sel && y >= sel.y - 6 && y <= sel.y + sel.h + 6) {
+    const x0 = X(sel.t0), x1 = X(sel.t1);
+    if (x >= x0 - HANDLE - 6 && x <= x0 + 6) return { type: 'handle', r: sel, side: 'L' };
+    if (x >= x1 - 6 && x <= x1 + HANDLE + 6) return { type: 'handle', r: sel, side: 'R' };
+  }
+  const L = layoutMain();
+  for (let i = 0; i < L.length - 1; i++) { const tx = X(L[i + 1].start); if (Math.abs(x - tx) < 13 && Math.abs(y - (MAIN_Y + MAIN_H / 2)) < 14) return { type: 'tr', i }; }
+  const ax = X(mainEnd()) + 14; if (x >= ax - 4 && x <= ax + 40 && y >= MAIN_Y - 4 && y <= MAIN_Y + MAIN_H + 4) return { type: 'add' };
+  for (const r of R) if (y >= r.y && y <= r.y + r.h && x >= X(r.t0) && x <= X(r.t1)) return { type: 'item', r };
+  return null;
+}
+let G = null; // gesto activo
+function local(ev) { const b = wrap.getBoundingClientRect(); return { x: ev.clientX - b.left, y: ev.clientY - b.top }; }
+function begin(x, y) {
+  const hh = hit(x, y);
+  if (hh && hh.type === 'handle') { if (S.playing) pause(); touch(); G = { mode: 'trim', side: hh.side, r: hh.r, x0: x, orig: JSON.parse(JSON.stringify(hh.r.item)) }; return true; }
+  if (hh && hh.type === 'item' && S.sel && hh.r.id === S.sel.id && hh.r.k !== 'main') { if (S.playing) pause(); touch(); G = { mode: 'move', r: hh.r, x0: x, orig: JSON.parse(JSON.stringify(hh.r.item)) }; return true; }
+  G = { mode: 'tap', x0: x, y0: y, moved: false }; return false;
+}
+function snapT(t, ignoreId) {
+  const cands = [S.t, 0]; for (const r of rects()) if (r.id !== ignoreId) cands.push(r.t0, r.t1);
+  let best = t, bd = 9 / S.pps; for (const c of cands) if (Math.abs(c - t) < bd) { bd = Math.abs(c - t); best = c; }
+  return best;
+}
+function moveTo(x) {
+  if (!G || (G.mode !== 'trim' && G.mode !== 'move')) return;
+  const dt = (x - G.x0) / S.pps, it = G.r.item, o = G.orig, rec = S.media.get(it.mid), k = G.r.k;
+  if (G.mode === 'move') { it.start = Math.max(0, snapT(o.start + dt, it.id)); const end = snapT(it.start + (G.r.t1 - G.r.t0), it.id); if (end !== it.start + (G.r.t1 - G.r.t0)) it.start = Math.max(0, end - (G.r.t1 - G.r.t0)); }
+  else if (k === 'main' || (k === 'ovl' && it.type === 'media')) {
+    const sp = it.kind === 'image' ? 1 : it.speed, maxOut = it.kind === 'image' ? 3600 : rec ? rec.dur : o.out;
+    if (G.side === 'R') it.out = clamp(o.out + dt * sp, o.in + 0.1 * sp, maxOut);
+    else if (it.kind === 'image') { it.out = clamp(o.out - dt, 0.1, 3600); if (k === 'ovl') it.start = Math.max(0, o.start + (o.out - it.out)); }
+    else { it.in = clamp(o.in + dt * sp, 0, o.out - 0.1 * sp); if (k === 'ovl') it.start = Math.max(0, o.start + (it.in - o.in) / sp); }
+  } else if (k === 'ovl') {
+    if (G.side === 'R') it.dur = Math.max(0.2, snapT(o.start + o.dur + dt, it.id) - o.start);
+    else { const ns = clamp(snapT(o.start + dt, it.id), 0, o.start + o.dur - 0.2); it.dur = o.dur - (ns - o.start); it.start = ns; }
+  } else {
+    const sp = it.speed || 1, max = rec ? rec.dur : 1e9;
+    if (G.side === 'R') it.dur = clamp(snapT(o.start + o.dur + dt, it.id) - o.start, 0.2, (max - o.in) / sp);
+    else { let d = clamp(snapT(o.start + dt, it.id) - o.start, -o.in / sp, o.dur - 0.2); d = Math.max(d, -o.start); it.start = o.start + d; it.in = o.in + d * sp; it.dur = o.dur - d; }
+  }
+  changed();
+}
+function end(x, y) {
+  if (!G) return;
+  if (G.mode === 'tap' && !G.moved) {
+    const hh = hit(x, y);
+    if (!hh) select(null);
+    else if (hh.type === 'item') select({ k: hh.r.k, id: hh.r.id });
+    else if (hh.type === 'tr') TL.onTapTransition && TL.onTapTransition(hh.i);
+    else if (hh.type === 'add') TL.onTapAdd && TL.onTapAdd();
+  }
+  G = null; draw();
+}
+let pinch = null;
+function onTouchStart(e) {
+  if (e.touches.length === 2) { e.preventDefault(); G = null; const [a, b] = e.touches; pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), pps: S.pps }; return; }
+  if (e.touches.length !== 1) return;
+  const p = local(e.touches[0]); if (begin(p.x, p.y)) e.preventDefault();
+}
+function onTouchMove(e) {
+  if (pinch && e.touches.length === 2) { e.preventDefault(); const [a, b] = e.touches; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); S.pps = clamp((pinch.pps * d) / pinch.d, 6, 600); updateSpacer(); syncScroll(); draw(); return; }
+  if (!G) return; const p = local(e.touches[0]);
+  if (G.mode === 'tap') { if (Math.hypot(p.x - G.x0, p.y - G.y0) > 8) G.moved = true; return; }
+  e.preventDefault(); moveTo(p.x);
+}
+function onTouchEnd(e) {
+  if (pinch) { if (e.touches.length < 2) pinch = null; G = null; return; }
+  if (!G) return; const t = e.changedTouches[0], p = local(t);
+  if (G.mode !== 'tap') e.preventDefault(); end(p.x, p.y);
+}
+function onPointerDown(e) {
+  if (e.pointerType === 'touch') return;
+  const p = local(e); const grabbed = begin(p.x, p.y), sl0 = sc.scrollLeft; e.preventDefault();
+  const mv = (ev) => { const q = local(ev); if (G && G.mode === 'tap') { if (Math.abs(q.x - p.x) > 4) G.moved = true; sc.scrollLeft = sl0 - (q.x - p.x); } else moveTo(q.x); };
+  const up = (ev) => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); const q = local(ev); end(q.x, q.y); };
+  addEventListener('pointermove', mv); addEventListener('pointerup', up);
+  void grabbed;
+}
+export function selectedRectVisible() { const s = S.sel && findSel(); return !!s; }

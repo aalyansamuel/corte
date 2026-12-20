@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Corte · Editor de vídeo</title>
+<meta name="claude:search" content="Corte es un editor de vídeo para el móvil al estilo de CapCut. Se importan vídeos, fotos y canciones, se editan en una línea de tiempo con textos, stickers, filtros y transiciones, y se exporta un MP4 en máxima calidad sin marca de agua. Interfaz oscura con acentos amarillos, vista previa arriba y línea de tiempo abajo.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="description" content="Editor de vídeo para el móvil: línea de tiempo, música, textos, filtros y exportación en máxima calidad sin marca de agua.">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Corte">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bebas+Neue&family=Caveat:wght@700&family=Montserrat:wght@500;800;900&family=Oswald:wght@600&family=Pacifico&family=Permanent+Marker&family=Playfair+Display:ital,wght@0,700;1,700&display=swap">
+<style>
+:root{--bg:#000;--s1:#121214;--s2:#1d1d20;--s3:#2b2b30;--line:#34343a;--ink:#f5f5f7;--mut:#9b9ba3;--acc:#ffd60a;--acc-ink:#121212;--red:#ff453a;--green:#32d74b;--blue:#0a84ff;--st:env(safe-area-inset-top);--sb:env(safe-area-inset-bottom);color-scheme:dark}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;-webkit-user-select:none;user-select:none;overscroll-behavior:none;overflow:hidden;-webkit-text-size-adjust:100%}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;touch-action:manipulation}
+input,textarea,select{font:inherit;font-size:16px;color:var(--ink)}
+svg.i{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.view{position:fixed;inset:0;display:none;flex-direction:column}
+.view.on{display:flex}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:44px;padding:0 18px;border-radius:22px;background:var(--s3);font-weight:600}
+.btn.acc{background:var(--acc);color:var(--acc-ink)}
+.btn.sm{height:34px;padding:0 14px;font-size:14px;border-radius:17px}
+.ibtn{width:44px;height:44px;display:inline-flex;align-items:center;justify-content:center;border-radius:22px}
+.ibtn:active,.tool:active,.opt:active{opacity:.6}
+.ibtn[disabled]{opacity:.3}
+.mut{color:var(--mut)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3.2"/></symbol>
+<symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 7L4 12l5 5"/><path d="M4 12h10a6 6 0 010 12h-2" transform="translate(0 -5)"/></symbol>
+<symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 7l5 5-5 5"/><path d="M20 12H10a6 6 0 000 12h2" transform="translate(0 -5)"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-split" viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M8 7l-4 5 4 5M16 7l4 5-4 5"/></symbol>
+<symbol id="i-speed" viewBox="0 0 24 24"><path d="M5 18a8 8 0 1114 0"/><path d="M12 14l4-5"/></symbol>
+<symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12"/></symbol>
+<symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l5 6M22 9l-5 6"/></symbol>
+<symbol id="i-anim" viewBox="0 0 24 24"><circle cx="15" cy="12" r="5"/><path d="M3 8h5M2 12h5M3 16h5"/></symbol>
+<symbol id="i-filter" viewBox="0 0 24 24"><circle cx="9" cy="10" r="5"/><circle cx="15" cy="10" r="5"/><circle cx="12" cy="15" r="5"/></symbol>
+<symbol id="i-adj" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
+<symbol id="i-trans" viewBox="0 0 24 24"><rect x="3" y="6" width="8" height="12" rx="1.5"/><rect x="13" y="6" width="8" height="12" rx="1.5"/><path d="M9 12h6"/></symbol>
+<symbol id="i-crop" viewBox="0 0 24 24"><path d="M6 3v15h15M3 6h15v15"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 3h4M6 7l1 13h10l1-13"/></symbol>
+<symbol id="i-dup" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/></symbol>
+<symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></symbol>
+<symbol id="i-sticker" viewBox="0 0 24 24"><path d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2h7z"/><path d="M13 20v-5a2 2 0 012-2h5"/><circle cx="9" cy="10" r=".6" fill="currentColor"/><circle cx="15" cy="10" r=".6" fill="currentColor"/></symbol>
+<symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+<symbol id="i-audio" viewBox="0 0 24 24"><path d="M3 12h2M7 8v8M11 5v14M15 9v6M19 7v10M21 12h0"/></symbol>
+<symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></symbol>
+<symbol id="i-layer" viewBox="0 0 24 24"><rect x="3" y="3" width="13" height="13" rx="2"/><rect x="8" y="8" width="13" height="13" rx="2"/></symbol>
+<symbol id="i-ratio" viewBox="0 0 24 24"><rect x="4" y="3" width="10" height="18" rx="2"/><rect x="10" y="9" width="11" height="8" rx="2"/></symbol>
+<symbol id="i-canvas" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 15l5-5 4 4 3-3 6 6"/></symbol>
+<symbol id="i-freeze" viewBox="0 0 24 24"><path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7"/></symbol>
+<symbol id="i-extract" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="9" rx="2"/><path d="M6 17v3M10 15v5M14 16v4M18 15v5"/></symbol>
+<symbol id="i-left" viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6M20 12H8"/></symbol>
+<symbol id="i-right" viewBox="0 0 24 24"><path d="M10 6l6 6-6 6M4 12h12"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+<symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3v12M7.5 7.5L12 3l4.5 4.5"/><path d="M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v12M7 11.5l5 5 5-5M5 20h14"/></symbol>
+<symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></symbol>
+<symbol id="i-zoom" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><circle cx="12" cy="12" r="2.5"/></symbol>
+<symbol id="i-up" viewBox="0 0 24 24"><path d="M6 14l6-6 6 6"/></symbol>
+<symbol id="i-dn" viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></symbol>
+<symbol id="i-fade" viewBox="0 0 24 24"><path d="M3 19L10 6h4l7 13"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
+<symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></symbol>
+<symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M4 18l6-5 4 3 3-2 4 3"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/></symbol>
+<symbol id="i-rot" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/></symbol>
+<symbol id="i-flip" viewBox="0 0 24 24"><path d="M12 3v18M9 7L4 17h5zM15 7l5 10h-5z"/></symbol>
+<symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+<symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><path d="M8 8.5L20 18M8 15.5L20 6"/></symbol>
+</svg>
+
+<!-- INICIO -->
+<style>
+#home{overflow-y:auto;-webkit-overflow-scrolling:touch;padding:calc(var(--st) + 18px) 20px calc(var(--sb) + 28px)}
+#home header{display:flex;align-items:center;justify-content:space-between;margin-bottom:22px}
+#home h1{font:800 34px/1 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:-.02em;margin:0}
+#home h1 b{color:var(--acc)}
+.hero{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:12px;margin-bottom:28px}
+.hero button{border-radius:20px;padding:18px 16px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;min-height:150px;gap:14px}
+.hero .new{background:var(--acc);color:var(--acc-ink)}
+.hero .quick{background:linear-gradient(160deg,#2b2b30,#1b1b1e)}
+.hero b{display:block;font-size:19px;line-height:1.15}
+.hero small{display:block;font-size:13px;opacity:.72;margin-top:4px}
+.hero svg.i{width:32px;height:32px}
+#home h2{font-size:20px;margin:0 0 12px}
+#plist{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px}
+.pcard{position:relative;text-align:left}
+.pcard .th{aspect-ratio:1;border-radius:14px;background:var(--s2) center/cover no-repeat;display:flex;align-items:flex-end;justify-content:flex-end;padding:8px;overflow:hidden}
+.pcard .th span{background:rgba(0,0,0,.6);border-radius:8px;padding:2px 7px;font-size:12px;font-variant-numeric:tabular-nums}
+.pcard .nm{font-weight:600;font-size:14px;margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pcard .dt{font-size:12px;color:var(--mut)}
+.pcard .mo{position:absolute;top:6px;right:6px;width:34px;height:34px;border-radius:17px;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center}
+.empty{color:var(--mut);padding:30px 4px;font-size:14px}
+.feat{display:flex;flex-wrap:wrap;gap:8px;margin:28px 0 10px}
+.feat span{background:var(--s2);border-radius:14px;padding:6px 12px;font-size:13px;color:var(--mut)}
+.tipbox{background:var(--s1);border-radius:18px;padding:16px;margin-top:18px;font-size:14px;color:var(--mut)}
+.tipbox b{color:var(--ink)}
+</style>
+<section id="home" class="view on">
+ <header><h1>Corte<b>.</b></h1><button class="ibtn" id="hInfo" aria-label="Consejos"><svg class="i"><use href="#i-info"/></svg></button></header>
+ <div class="hero">
+  <button class="new" id="hNew"><svg class="i"><use href="#i-plus"/></svg><span><b>Nuevo proyecto</b><small>Vídeos y fotos</small></span></button>
+  <button class="quick" id="hQuick"><svg class="i"><use href="#i-music"/></svg><span><b>Foto + canción</b><small>Como en Instagram, sin perder calidad</small></span></button>
+ </div>
+ <h2>Proyectos</h2>
+ <div id="plist"></div>
+ <div class="feat"><span>Hasta 4K · 60 fps</span><span>Sin marca de agua</span><span>H.264 y HEVC</span><span>Música online</span><span>Funciona sin conexión</span></div>
+ <div class="tipbox" id="hTip"></div>
+</section>
+
+<!-- EDITOR -->
+<style>
+#editor{background:#000}
+.top{display:flex;align-items:center;gap:6px;padding:calc(var(--st) + 4px) 8px 4px;height:calc(var(--st) + 52px);flex:none}
+.top .nm{flex:1;text-align:center;font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px}
+.chip{height:32px;padding:0 10px;border-radius:9px;background:var(--s2);font-size:13px;font-weight:700;display:inline-flex;align-items:center;gap:3px}
+#stage{flex:1;min-height:120px;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#0b0b0c;touch-action:none}
+#pv{display:block;background:#000;box-shadow:0 0 0 1px #222}
+#selbox{position:absolute;border:1.5px solid #fff;border-radius:3px;pointer-events:none;display:none;box-shadow:0 0 0 1px rgba(0,0,0,.35)}
+#selbox i{position:absolute;width:10px;height:10px;background:#fff;border-radius:5px}
+#selbox i:nth-child(1){left:-6px;top:-6px}#selbox i:nth-child(2){right:-6px;top:-6px}#selbox i:nth-child(3){left:-6px;bottom:-6px}#selbox i:nth-child(4){right:-6px;bottom:-6px}
+#busy{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:rgba(0,0,0,.7);border-radius:12px;padding:5px 12px;font-size:12px;display:none;pointer-events:none}
+.ctrl{display:flex;align-items:center;height:46px;padding:0 6px;flex:none}
+.ctrl .tm{flex:1;font-size:13px;font-variant-numeric:tabular-nums;color:var(--mut);padding-left:8px}
+.ctrl .tm b{color:var(--ink);font-weight:600}
+.ctrl .rt{flex:1;display:flex;justify-content:flex-end}
+#bPlay{width:52px;height:44px}
+#tl{position:relative;flex:none;height:clamp(178px,30vh,250px);background:var(--s1);border-top:1px solid #1f1f22}
+#tlS{position:absolute;inset:0;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;touch-action:pan-x;scrollbar-width:none}
+#tlS::-webkit-scrollbar{display:none}
+#tlSp{height:1px}
+#tlC{position:absolute;inset:0;pointer-events:none;width:100%;height:100%}
+#tlPh{position:absolute;top:4px;bottom:0;left:50%;width:2px;margin-left:-1px;background:#fff;border-radius:1px;pointer-events:none;box-shadow:0 0 4px rgba(0,0,0,.6)}
+#tools{flex:none;display:flex;overflow-x:auto;gap:2px;padding:6px 6px calc(var(--sb) + 6px);background:var(--s1);border-top:1px solid #1f1f22;scrollbar-width:none;min-height:calc(var(--sb) + 70px)}
+#tools::-webkit-scrollbar{display:none}
+.tool{flex:none;width:66px;display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 0 2px;font-size:11px;color:#d4d4da;border-radius:12px}
+.tool svg.i{width:25px;height:25px}
+.tool.back{width:44px;color:var(--mut);border-right:1px solid var(--line);border-radius:0;margin-right:4px}
+.tool.on{color:var(--acc)}
+.tool.danger{color:#ff6b61}
+</style>
+<section id="editor" class="view">
+ <div class="top">
+  <button class="ibtn" id="eBack" aria-label="Volver"><svg class="i"><use href="#i-back"/></svg></button>
+  <div class="nm" id="eName">Proyecto</div>
+  <button class="chip" id="eRes">1080P<svg class="i" style="width:14px;height:14px"><use href="#i-dn"/></svg></button>
+  <button class="btn acc sm" id="eExport">Exportar</button>
+ </div>
+ <div id="stage"><canvas id="pv"></canvas><div id="selbox"><i></i><i></i><i></i><i></i></div><div id="busy"></div></div>
+ <div class="ctrl">
+  <div class="tm" id="eTime"><b>00:00</b> / 00:00</div>
+  <button class="ibtn" id="bPlay" aria-label="Reproducir"><svg class="i"><use href="#i-play"/></svg></button>
+  <div class="rt">
+   <button class="ibtn" id="bUndo" aria-label="Deshacer"><svg class="i"><use href="#i-undo"/></svg></button>
+   <button class="ibtn" id="bRedo" aria-label="Rehacer"><svg class="i"><use href="#i-redo"/></svg></button>
+  </div>
+ </div>
+ <div id="tl"><div id="tlS"><div id="tlSp"></div></div><canvas id="tlC"></canvas><div id="tlPh"></div></div>
+ <nav id="tools"></nav>
+</section>
+
+<!-- HOJAS, DIÁLOGOS Y EXPORTACIÓN -->
+<style>
+#scrim{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;z-index:20}
+#sheet{position:fixed;left:0;right:0;bottom:0;z-index:21;background:var(--s1);border-radius:18px 18px 0 0;max-height:62vh;display:flex;flex-direction:column;transform:translateY(105%);transition:transform .22s ease;box-shadow:0 -8px 30px rgba(0,0,0,.5);padding-bottom:var(--sb)}
+#sheet.on{transform:none}
+#sheet.full{top:calc(var(--st) + 30px);max-height:none}
+.sh-h{display:flex;align-items:center;gap:6px;padding:8px 8px 4px 16px;flex:none}
+.sh-h h3{flex:1;margin:0;font-size:16px}
+.sh-b{overflow-y:auto;-webkit-overflow-scrolling:touch;padding:6px 16px 16px;flex:1;min-height:0}
+.row{display:flex;align-items:center;gap:12px;min-height:46px}
+.row label{flex:none;width:96px;font-size:14px;color:#cfcfd6}
+.row input[type=range]{flex:1;accent-color:var(--acc);height:30px}
+.row output{width:52px;text-align:right;font-size:13px;color:var(--mut);font-variant-numeric:tabular-nums}
+.opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:8px;margin:6px 0 10px}
+.opt{background:var(--s2);border-radius:12px;padding:10px 4px;text-align:center;font-size:12px;line-height:1.2;display:flex;flex-direction:column;align-items:center;gap:6px;min-height:54px;justify-content:center}
+.opt.on{box-shadow:inset 0 0 0 2px var(--acc);color:var(--acc)}
+.opt .sw{width:44px;height:44px;border-radius:10px;background:#444 center/cover}
+.seg{display:flex;background:var(--s2);border-radius:11px;padding:3px;gap:3px;margin:6px 0 10px}
+.seg button{flex:1;height:34px;border-radius:9px;font-size:13px;font-weight:600;color:#cfcfd6}
+.seg button.on{background:var(--s3);color:#fff}
+.colors{display:flex;flex-wrap:wrap;gap:9px;margin:6px 0 12px}
+.colors button{width:32px;height:32px;border-radius:16px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.25)}
+.colors button.on{box-shadow:0 0 0 2px var(--s1),0 0 0 4px var(--acc)}
+.lbl{font-size:12px;color:var(--mut);margin:12px 0 2px;text-transform:none}
+.note{font-size:12px;color:var(--mut);line-height:1.45;margin:8px 0}
+textarea.ta{width:100%;min-height:84px;background:var(--s2);border:0;border-radius:12px;padding:12px;resize:none;outline:none}
+input.inp{width:100%;height:44px;background:var(--s2);border:0;border-radius:12px;padding:0 14px;outline:none}
+.list .it{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid #222}
+.it .art{width:48px;height:48px;border-radius:8px;background:var(--s3) center/cover;flex:none;display:flex;align-items:center;justify-content:center}
+.it .tx{flex:1;min-width:0}
+.it .tx b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.it .tx span{display:block;font-size:12px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.it .ibtn{width:40px;height:40px;background:var(--s2)}
+.tabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:8px 0}
+.tabs button{flex:none;height:32px;padding:0 13px;border-radius:16px;background:var(--s2);font-size:13px;font-weight:600;color:#cfcfd6}
+.tabs button.on{background:#fff;color:#000}
+#modal{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;padding:24px}
+#modal .box{background:var(--s2);border-radius:18px;padding:18px;width:min(340px,100%)}
+#modal h4{margin:0 0 8px;font-size:17px}
+#modal p{margin:0 0 14px;color:#cfcfd6;font-size:14px;white-space:pre-line}
+#modal .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+#toast{position:fixed;left:50%;bottom:calc(var(--sb) + 96px);transform:translateX(-50%) translateY(20px);background:#2c2c30;color:#fff;border-radius:14px;padding:10px 16px;font-size:14px;z-index:50;opacity:0;transition:.2s;pointer-events:none;max-width:88vw;text-align:center}
+#toast.on{opacity:1;transform:translateX(-50%)}
+#exp{position:fixed;inset:0;z-index:30;background:#000;display:none;flex-direction:column;padding:calc(var(--st) + 10px) 20px calc(var(--sb) + 20px)}
+#exp.on{display:flex}
+#exp .wrap{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;min-height:0}
+#exp video{max-width:100%;max-height:52vh;border-radius:12px;background:#111}
+.ring{width:132px;height:132px}
+.ring circle{fill:none;stroke-width:8}
+#exp .big{font-size:30px;font-weight:800;font-variant-numeric:tabular-nums}
+#exp .acts{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:10px;width:100%;max-width:420px}
+#vhost{position:fixed;left:0;bottom:0;width:2px;height:2px;overflow:hidden;opacity:.01;pointer-events:none;z-index:-1}
+#vhost video{width:2px;height:2px}
+</style>
+<div id="scrim"></div>
+<div id="sheet"><div class="sh-h"><h3 id="shT"></h3><button class="ibtn" id="shX" aria-label="Listo"><svg class="i"><use href="#i-check"/></svg></button></div><div class="sh-b" id="shB"></div></div>
+<div id="modal"><div class="box"><h4 id="mT"></h4><p id="mP"></p><div id="mX"></div><div class="acts" id="mA"></div></div></div>
+<div id="toast"></div>
+<section id="exp"></section>
+<div id="vhost"></div>
+<input type="file" id="fMedia" accept="video/*,image/*" multiple hidden>
+<input type="file" id="fAudio" accept="audio/*,.mp3,.m4a,.wav,.aac,.flac,.ogg" hidden>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
