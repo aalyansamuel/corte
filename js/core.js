@@ -23,6 +23,7 @@ export const bus = {
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 export const lerp = (a, b, p) => a + (b - a) * p;
+export const idle = (fn, ms = 1500) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: ms }) : setTimeout(fn, 60));
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const $ = (s, r = document) => r.querySelector(s);
 export function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
@@ -99,14 +100,21 @@ export function trDurAt(main, i, d0, d1) {
   const c = main[i]; if (!c || !c.tr || c.tr.type === 'none' || i >= main.length - 1) return 0;
   return clamp(c.tr.dur, 0.1, Math.min(d0, d1) / 2);
 }
+let LM = [], LMp = null;
 export function layoutMain(p = S.project) {
-  const L = []; let t = 0; const ds = p.main.map(clipDur);
-  p.main.forEach((c, i) => {
-    const d = ds[i], tr = i < ds.length - 1 ? trDurAt(p.main, i, d, ds[i + 1]) : 0;
-    L.push({ c, i, start: t, end: t + d, d, tr });
+  const m = p.main, n = m.length;
+  if (p === LMp && LM.length === n) { // ¿sigue siendo válida la anterior?
+    let k = 0;
+    for (; k < n; k++) { const c = m[k], e = LM[k], tr = c.tr; if (e.c !== c || e.v0 !== c.in || e.v1 !== c.out || e.v2 !== c.speed || e.v3 !== (tr && tr.type) || e.v4 !== (tr && tr.dur)) break; }
+    if (k === n) return LM;
+  }
+  const L = []; let t = 0; const ds = m.map(clipDur);
+  m.forEach((c, i) => {
+    const d = ds[i], tr = i < n - 1 ? trDurAt(m, i, d, ds[i + 1]) : 0;
+    L.push({ c, i, start: t, end: t + d, d, tr, v0: c.in, v1: c.out, v2: c.speed, v3: c.tr && c.tr.type, v4: c.tr && c.tr.dur });
     t += d - tr;
   });
-  return L;
+  LM = L; LMp = p; return L;
 }
 export function mainEnd(p = S.project) { const L = layoutMain(p); return L.length ? L[L.length - 1].end : 0; }
 export function projDur(p = S.project) {
@@ -174,7 +182,7 @@ export const db = {
 let saveWarned = false;
 export async function saveProject(p) {
   if (!p) return;
-  try { await db.put('proj', { id: p.id, name: p.name, updated: p.updated, dur: projDur(p), thumb: p.thumb || null, data: JSON.parse(JSON.stringify(p)) }); }
+  try { await db.put('proj', { id: p.id, name: p.name, updated: p.updated, dur: projDur(p), thumb: p.thumb || null, data: p }); }
   catch (e) { if (!saveWarned) { saveWarned = true; toast('No se pudo guardar el borrador en este navegador'); } console.warn(e); }
 }
 

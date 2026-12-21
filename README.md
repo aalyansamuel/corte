@@ -6,12 +6,13 @@ Editor de vídeo para el móvil inspirado en CapCut. Funciona en el navegador (P
 - Línea de tiempo con cabezal central: pista principal, superposiciones (textos, stickers, vídeo sobre vídeo, tarjeta de canción) y pistas de audio. Pellizca para hacer zoom.
 - Dividir, recortar con tiradores, mover, duplicar, reordenar, deshacer y rehacer.
 - Velocidad (0,25×–4×), volumen hasta 200 %, fundidos de entrada y salida, silenciar, extraer audio, congelar fotograma.
-- Música estilo Instagram: tendencias, buscador (iTunes/Deezer), música sin copyright (Openverse, canciones completas con licencia CC), tus archivos y voz en off. Selector de fragmento con forma de onda y sticker de canción.
+- Música estilo Instagram: tendencias, búsqueda mientras escribes (Deezer; también iTunes en ordenador y iPad), música sin copyright (Openverse, canciones completas con licencia CC), tus archivos y voz en off. Selector de fragmento con forma de onda y sticker de canción.
 - Textos con 12 fuentes, estilos (contorno, subtítulo, caja, neón…), animaciones de entrada y salida (incluida máquina de escribir).
 - 14 filtros, 10 ajustes (brillo, contraste, saturación, temperatura, matiz, luces, sombras, desvanecer, viñeta, nitidez), zoom lento (Ken Burns), encuadre, rotación y volteo.
 - 10 transiciones, 7 formatos (9:16, 4:5, 1:1, 3:4, 16:9, 4:3, 21:9) y lienzo desenfocado o de color.
 - Flujo rápido «Foto + canción».
 - Exportación MP4 sin marca de agua: 720p, 1080p, 2K o 4K; 24–60 fps; H.264 o HEVC; audio AAC hasta 320 kbps. Se renderiza fotograma a fotograma (no en tiempo real), así que no se pierden fotogramas.
+- «Copia directa»: si la imagen del vídeo no se ha tocado (solo música, volumen o recorte en un fotograma clave), los fotogramas originales se copian sin recomprimir, HDR incluido.
 - Proyectos guardados en el dispositivo y funcionamiento sin conexión (salvo la búsqueda de música).
 
 ## Publicarla en GitHub Pages
@@ -19,6 +20,9 @@ Editor de vídeo para el móvil inspirado en CapCut. Funciona en el navegador (P
 2. Sube **el contenido** de esta carpeta (index.html, manifest.webmanifest, sw.js, .nojekyll y las carpetas `js`, `vendor` e `icons`) a la raíz del repositorio.
 3. En el repositorio: Settings › Pages › Source: «Deploy from a branch», rama `main`, carpeta `/ (root)`. Guarda.
 4. En un minuto estará en `https://TU_USUARIO.github.io/corte/`.
+
+## Actualizar una versión ya publicada
+Sube de nuevo todos los archivos encima de los anteriores. La app instalada se actualiza sola la próxima vez que la abras con conexión. Si cambias algo por tu cuenta, sube también el número de `CACHE` en `sw.js` (por ejemplo `corte-v3`); si no, los móviles seguirán usando la copia guardada.
 
 ## Instalarla en el iPhone
 Abre la dirección en Safari › botón Compartir › «Añadir a pantalla de inicio».
@@ -33,6 +37,7 @@ También hay una copia que se abre dentro de la app de Claude: edita y exporta i
 ## Consejos de calidad
 - Al importar desde Fotos, si el selector muestra «Opciones», elige el formato «Actual» para recibir el archivo original.
 - Para Instagram: 1080p · 30 fps · Máxima (botón «Ajuste ideal para Instagram») y, en Instagram, activa «Subir con la calidad más alta».
+- En iPhone la búsqueda usa solo Deezer: Apple no deja consultar iTunes desde el navegador del iPhone (redirige a la app Música). Esos fragmentos son MP3 a 128 kbps; si quieres más calidad de sonido, importa tu propio audio.
 - Los fragmentos de iTunes y Deezer son vistas previas de 30 s para uso personal; Instagram puede silenciar audio con derechos. La pestaña «Sin copyright» trae música con licencia Creative Commons (revisa si pide atribución).
 
 ## Archivos

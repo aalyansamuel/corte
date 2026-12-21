@@ -54,8 +54,14 @@ export function fontSpec(o, px) {
   const f = fontOf(o.font), w = f.w.reduce((b, x) => (Math.abs(x - o.weight) < Math.abs(b - o.weight) ? x : b), f.w[0]);
   return `${o.italic ? 'italic ' : ''}${w} ${px}px ${f.css}`;
 }
+// las fuentes de Google se piden después del arranque para no retrasar la primera pantalla
+const FONT_CSS = 'https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bebas+Neue&family=Caveat:wght@700&family=Montserrat:wght@500;800;900&family=Oswald:wght@600&family=Pacifico&family=Permanent+Marker&family=Playfair+Display:ital,wght@0,700;1,700&display=swap';
+let fontP = null, fontRev = 0;
+export const fontCss = () => (fontP ||= new Promise((res) => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = FONT_CSS; l.onload = l.onerror = res; setTimeout(res, 4000); document.head.append(l); }));
+if (document.fonts) document.fonts.addEventListener('loadingdone', () => fontRev++);
 export async function loadFonts(list) {
-  if (!document.fonts) return;
+  if (!document.fonts || !list.length) return;
+  await fontCss();
   await Promise.all(list.map((o) => document.fonts.load(fontSpec(o, 40), o.text || 'Ab').catch(() => {})));
 }
 
@@ -93,43 +99,103 @@ export function animAt(o, local, dur, W, H) {
   return st;
 }
 
+const moving = (o, local, dur) => { // ¿está el elemento en plena animación?
+  const d = Math.min(o.anDur || 0.4, dur / 2);
+  return (o.anIn && o.anIn !== 'none' && local < d) || (o.anOut && o.anOut !== 'none' && local > dur - d) || !!o.kb;
+};
+// { key: qué elementos se ven, dyn: algo se mueve, vids: clips de vídeo activos }
+export function frameState(t, L = layoutMain()) {
+  const am = activeMain(t, L), st = { key: '', dyn: false, vids: [] };
+  if (am) {
+    st.key = am.a.c.id; if (am.a.c.kind === 'video') st.vids.push(am.a.c.id);
+    if (am.b) { st.dyn = true; if (am.b.c.kind === 'video') st.vids.push(am.b.c.id); } else st.dyn = moving(am.a.c, t - am.a.start, am.a.d);
+  }
+  for (const o of S.project.ovl) {
+    const d = ovDur(o); if (t < o.start || t >= o.start + d) continue;
+    st.key += '|' + o.id; if (o.type === 'media' && o.kind === 'video') st.vids.push(o.id);
+    if (!st.dyn && moving(o, t - o.start, d)) st.dyn = true;
+  }
+  return st;
+}
+
 // ---------- fondo ----------
-let tiny = null, mid = null;
+let tiny = null, mid = null, lastBg = { id: null, at: 0 };
+const stillBg = new Map();
 function drawBg(ctx, W, H, fr) {
   const bg = S.project.bg || {};
   if (bg.mode !== 'blur' || !fr) { ctx.fillStyle = bg.color || '#000'; ctx.fillRect(0, 0, W, H); return; }
+  ctx.save(); ctx.imageSmoothingQuality = 'high';
+  if (fr.still) { // el fondo de una foto no cambia: se calcula una vez
+    const key = fr.still + ':' + W + 'x' + H; let c = stillBg.get(key);
+    if (!c) { c = document.createElement('canvas'); c.width = W; c.height = H; paintBlur(c.getContext('2d'), W, H, fr); stillBg.set(key, c); if (stillBg.size > 2) stillBg.delete(stillBg.keys().next().value); }
+    ctx.drawImage(c, 0, 0);
+  } else paintBlur(ctx, W, H, fr);
+  ctx.restore();
+}
+function paintBlur(ctx, W, H, fr) {
   tiny ||= document.createElement('canvas'); mid ||= document.createElement('canvas');
   const tw = 18, th = Math.max(2, Math.round((tw * H) / W)), mw = 96, mh = Math.max(2, Math.round((mw * H) / W));
-  if (tiny.width !== tw || tiny.height !== th) { tiny.width = tw; tiny.height = th; }
-  if (mid.width !== mw || mid.height !== mh) { mid.width = mw; mid.height = mh; }
-  const t = tiny.getContext('2d'), s = Math.max(tw / fr.w, th / fr.h);
-  t.imageSmoothingQuality = 'high';
-  t.drawImage(fr.el, (tw - fr.w * s) / 2, (th - fr.h * s) / 2, fr.w * s, fr.h * s);
-  const m = mid.getContext('2d'); m.imageSmoothingQuality = 'high'; m.drawImage(tiny, 0, 0, mw, mh);
-  ctx.save(); ctx.imageSmoothingQuality = 'high'; ctx.drawImage(mid, 0, 0, W, H);
-  ctx.fillStyle = 'rgba(0,0,0,.28)'; ctx.fillRect(0, 0, W, H); ctx.restore();
+  if (tiny.width !== tw || tiny.height !== th) { tiny.width = tw; tiny.height = th; lastBg.id = null; }
+  if (mid.width !== mw || mid.height !== mh) { mid.width = mw; mid.height = mh; lastBg.id = null; }
+  const now = performance.now();
+  if (!fr.bgId || lastBg.id !== fr.bgId || now - lastBg.at > 90) { // en la vista previa el desenfoque se renueva ~11 veces por segundo
+    const t = tiny.getContext('2d'), s = Math.max(tw / fr.w, th / fr.h), x = (tw - fr.w * s) / 2, y = (th - fr.h * s) / 2;
+    t.imageSmoothingQuality = 'high'; put(t, fr, x, y, fr.w * s, fr.h * s);
+    const m = mid.getContext('2d'); m.imageSmoothingQuality = 'high'; m.drawImage(tiny, 0, 0, mw, mh);
+    lastBg.id = fr.bgId || null; lastBg.at = now;
+  }
+  ctx.imageSmoothingQuality = 'high'; ctx.drawImage(mid, 0, 0, W, H);
+  ctx.fillStyle = 'rgba(0,0,0,.28)'; ctx.fillRect(0, 0, W, H);
 }
+// dibuja un fotograma: muestra de vídeo descodificada (directa) o cualquier imagen
+const put = (ctx, fr, x, y, w, h) => (fr.sample ? fr.sample.draw(ctx, x, y, w, h) : ctx.drawImage(fr.el, x, y, w, h));
 
 // ---------- vídeo / foto ----------
-function geomVisual(c, fr, W, H, isMain) {
-  const sFit = (c.fit === 'cover' ? Math.max : Math.min)(W / fr.w, H / fr.h) * (isMain ? 1 : 1);
+function geomVisual(c, fr, W, H) {
+  const sFit = (c.fit === 'cover' ? Math.max : Math.min)(W / fr.w, H / fr.h);
   return { w: fr.w * sFit * c.scale, h: fr.h * sFit * c.scale, cx: W / 2 + c.x * W, cy: H / 2 + c.y * H, rot: c.rot || 0 };
 }
-function drawVisual(ctx, W, H, c, local, fr, src, isMain, tx = {}) {
+// tamaño máximo (px) al que se verá una foto: se prepara a esa medida una sola vez
+export function shownSize(c, w, h, W, H) { const g = geomVisual(c, { w, h }, W, H), k = c.kb ? 1.3 : 1; return Math.max(g.w, g.h) * k; }
+// ¿tapa este clip todo el lienzo? Entonces el fondo borroso no se ve y no hace falta pintarlo
+function covers(c, fr, W, H, an) {
+  if (!fr || !fr.opaque || an.a < 1 || (c.op ?? 1) < 1 || (c.rot || 0) % 180 || an.r) return false;
+  const g = geomVisual(c, fr, W, H), k = Math.min(1, an.s), w = (g.w * k) / 2 + 0.6, h = (g.h * k) / 2 + 0.6, x = g.cx + an.dx, y = g.cy + an.dy;
+  return x - w <= 0 && x + w >= W && y - h <= 0 && y + h >= H;
+}
+// filtros sobre fotos: el resultado se guarda, solo se recalcula si cambian los ajustes
+const graded = new Map();
+function gradeStill(fr, adj, side) {
+  const key = fr.still + '|' + side + '|' + ADJ_KEYS.map((k) => (adj[k] || 0).toFixed(3)).join();
+  let e = graded.get(key);
+  if (e && e.cv) { graded.delete(key); graded.set(key, e); return e.cv; }
+  const w = fr.el.width || fr.w, h = fr.el.height || fr.h, gc = grade(fr.el, w, h, adj, side); if (!gc) return null;
+  if (!e) { graded.set(key, { cv: null }); if (!fr.now) return gc; } // la copia se hace a la segunda (no mientras se mueve un deslizador)
+  const cv = document.createElement('canvas'); cv.width = gc.width; cv.height = gc.height; cv.getContext('2d').drawImage(gc, 0, 0); graded.set(key, { cv });
+  while (graded.size > (cv.width * cv.height > 3e6 ? 2 : 6)) graded.delete(graded.keys().next().value); return cv;
+}
+export const clearCaches = () => { graded.clear(); stillBg.clear(); lastBg.id = null; };
+const IDLE = { a: 1, s: 1, dx: 0, dy: 0, r: 0, chars: 1 };
+const animOf = (src, c, local, dur, W, H) => (src.still && src.still(c) ? IDLE : animAt(c, local, dur, W, H));
+function drawVisual(ctx, W, H, c, local, fr, src, an, tx = {}) {
   if (!fr) return;
-  const dur = (c.out - c.in) / (c.kind === 'image' ? 1 : c.speed);
-  const g = geomVisual(c, fr, W, H, isMain), an = src.still && src.still(c) ? animAt({}, 0, dur, W, H) : animAt(c, local, dur, W, H);
+  const dur = (c.out - c.in) / (c.kind === 'image' ? 1 : c.speed), g = geomVisual(c, fr, W, H);
+  an ||= animOf(src, c, local, dur, W, H);
+  const alpha = clamp((c.op ?? 1) * an.a * (tx.a ?? 1), 0, 1); if (alpha <= 0) return;
   let k = an.s * (tx.s || 1);
   if (c.kb) { const p = clamp(local / dur, 0, 1); k *= c.kb === 1 ? 1 + 0.14 * p : 1.14 - 0.14 * p; }
-  let el = fr.el; const adj = effAdj(c);
-  if (!isNeutral(adj)) { const gc = grade(fr.el, fr.w, fr.h, adj, src.maxSide); if (gc) el = gc; }
-  ctx.save();
-  ctx.globalAlpha = clamp((c.op ?? 1) * an.a * (tx.a ?? 1), 0, 1);
-  ctx.translate(g.cx + an.dx + (tx.dx || 0), g.cy + an.dy + (tx.dy || 0));
-  ctx.rotate(((g.rot + an.r + (tx.r || 0)) * Math.PI) / 180);
-  ctx.scale(c.flip ? -k : k, k);
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(el, -g.w / 2, -g.h / 2, g.w, g.h);
+  let f = fr; const adj = effAdj(c);
+  if (!isNeutral(adj)) {
+    const side = src.exact ? src.maxSide : Math.min(src.maxSide, Math.ceil(Math.max(g.w, g.h) / 64) * 64), gc = fr.still ? gradeStill(fr, adj, side) : grade(fr.el, fr.el.videoWidth || fr.el.width || fr.w, fr.el.videoHeight || fr.el.height || fr.h, adj, side);
+    if (gc) f = { el: gc };
+  }
+  const rot = g.rot + an.r + (tx.r || 0), cx = g.cx + an.dx + (tx.dx || 0), cy = g.cy + an.dy + (tx.dy || 0);
+  ctx.save(); ctx.globalAlpha = alpha; ctx.imageSmoothingQuality = src.fast ? 'low' : 'high';
+  if (!rot && !c.flip) {
+    const w = g.w * k, h = g.h * k; let x = cx - w / 2, y = cy - h / 2;
+    // ya está a su tamaño exacto: se copia píxel a píxel, sin volver a suavizar
+    if (f.el && !f.el.videoWidth && Math.abs(f.el.width - w) < 1 && Math.abs(f.el.height - h) < 1) ctx.drawImage(f.el, Math.round(x), Math.round(y)); else put(ctx, f, x, y, w, h);
+  } else { ctx.translate(cx, cy); ctx.rotate((rot * Math.PI) / 180); ctx.scale(c.flip ? -k : k, k); put(ctx, f, -g.w / 2, -g.h / 2, g.w, g.h); }
   ctx.restore();
 }
 
@@ -174,7 +240,7 @@ function drawSong(ctx, o, W, src) {
   ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = h * 0.25; ctx.fillStyle = '#fff'; rr(ctx, -w / 2, -h / 2, w, h, r); ctx.fill(); ctx.restore();
   const img = o.artMid && src.img(o.artMid);
   ctx.save(); rr(ctx, -w / 2 + pad, -h / 2 + pad, art, art, r * 0.6); ctx.clip();
-  if (img) ctx.drawImage(img, -w / 2 + pad, -h / 2 + pad, art, art); else { ctx.fillStyle = '#ddd'; ctx.fillRect(-w / 2 + pad, -h / 2 + pad, art, art); }
+  if (img) ctx.drawImage(img, -w / 2 + pad, -h / 2 + pad, art, art); else { ctx.fillStyle = '#ff375f'; ctx.fillRect(-w / 2 + pad, -h / 2 + pad, art, art); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = `700 ${art * 0.6}px sans-serif`; ctx.fillText('♪', -w / 2 + pad + art / 2, -h / 2 + pad + art * 0.54); }
   ctx.restore();
   const tx = -w / 2 + pad * 2 + art, maxW = w - art - pad * 3.2;
   const fit = (s, f) => { ctx.font = f; if (ctx.measureText(s).width <= maxW) return s; while (s.length > 1 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1); return s + '…'; };
@@ -183,21 +249,36 @@ function drawSong(ctx, o, W, src) {
   ctx.fillStyle = '#666'; ctx.fillText(fit(o.artist, `600 ${h * 0.2}px -apple-system,BlinkMacSystemFont,Montserrat,sans-serif`), tx, h * 0.18);
 }
 export function layerBox(ctx, o, W, H) {
-  if (o.type === 'text') { const m = textMetrics(ctx, o, W), pad = m.px * 0.3; return { w: (m.w + pad * 2) * o.scale, h: (m.h + pad) * o.scale, m }; }
+  if (o.type === 'text') { ctx.save(); const m = textMetrics(ctx, o, W), pad = m.px * 0.3; ctx.restore(); return { w: (m.w + pad * 2) * o.scale, h: (m.h + pad) * o.scale, m }; }
   if (o.type === 'sticker') { const s = o.size * W * o.scale; return { w: s * 1.1, h: s * 1.1 }; }
   if (o.type === 'song') { const b = songBox(W); return { w: b.w * o.scale, h: b.h * o.scale }; }
   return null;
 }
-function drawLayer(ctx, W, H, o, t, src) {
-  const dur = o.dur, local = t - o.start, an = src.still && src.still(o) ? animAt({}, 0, dur, W, H) : animAt(o, local, dur, W, H);
-  ctx.save();
-  ctx.globalAlpha = clamp((o.op ?? 1) * an.a, 0, 1);
-  ctx.translate(W / 2 + o.x * W + an.dx, H / 2 + o.y * H + an.dy);
-  ctx.rotate(((o.rot + an.r) * Math.PI) / 180);
-  ctx.scale(o.scale * an.s, o.scale * an.s);
-  if (o.type === 'text') drawTextBody(ctx, o, textMetrics(ctx, o, W), an.chars);
+function paintLayer(ctx, o, W, src, chars) {
+  if (o.type === 'text') drawTextBody(ctx, o, textMetrics(ctx, o, W), chars);
   else if (o.type === 'sticker') { const px = o.size * W; ctx.font = `${px}px ${EMOJI}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(o.emoji, 0, px * 0.04); }
   else if (o.type === 'song') drawSong(ctx, o, W, src);
+}
+// Sombras, contornos y brillos son caros: cada capa se dibuja una vez en su propia imagen y se reutiliza
+const layers = new WeakMap();
+function layerImage(ctx, o, W, H, src) {
+  const key = [W, o.scale, o.rot, fontRev, o.type === 'text' ? [o.text, o.font, o.weight, o.italic, o.upper, o.size, o.color, o.align, o.spacing, o.stroke, o.strokeColor, o.bgMode, o.bgColor, o.shadow, o.glow].join('¦') : o.type === 'sticker' ? o.emoji + o.size : [o.title, o.artist, !!(o.artMid && src.img(o.artMid))].join('¦')].join('|');
+  const e = layers.get(o);
+  if (e && e.key === key) { if (e.cv) return e; } else { layers.set(o, { key }); if (!src.exact) return null; } // a la segunda vez igual, se guarda
+  const b = layerBox(ctx, o, W, H), px = (o.size || 0) * W * o.scale, m = o.type === 'song' ? b.h * 0.6 : px * (o.glow ? 1.3 : 0.7) + (o.stroke || 0) * px * 0.15 + 4, a = (o.rot * Math.PI) / 180;
+  const bw = b.w + m * 2, bh = b.h + m * 2, w = Math.ceil(Math.abs(bw * Math.cos(a)) + Math.abs(bh * Math.sin(a))), h = Math.ceil(Math.abs(bw * Math.sin(a)) + Math.abs(bh * Math.cos(a)));
+  if (w * h > W * H * 2.5) return null; // demasiado grande: se dibuja directamente
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const x = cv.getContext('2d'), cx = Math.round(w / 2), cy = Math.round(h / 2);
+  x.translate(cx, cy); x.rotate(a); x.scale(o.scale, o.scale); paintLayer(x, o, W, src, 1);
+  const out = { key, cv, cx, cy }; layers.set(o, out); return out;
+}
+function drawLayer(ctx, W, H, o, t, src) {
+  const an = animOf(src, o, t - o.start, o.dur, W, H), alpha = clamp((o.op ?? 1) * an.a, 0, 1); if (alpha <= 0) return;
+  const x = W / 2 + o.x * W + an.dx, y = H / 2 + o.y * H + an.dy, im = an.chars < 1 ? null : layerImage(ctx, o, W, H, src);
+  ctx.save(); ctx.globalAlpha = alpha;
+  if (im && an.s === 1 && !an.r) { const still = !an.dx && !an.dy; ctx.drawImage(im.cv, still ? Math.round(x) - im.cx : x - im.cx, still ? Math.round(y) - im.cy : y - im.cy); }
+  else if (im) { ctx.translate(x, y); ctx.rotate((an.r * Math.PI) / 180); ctx.scale(an.s, an.s); ctx.imageSmoothingQuality = 'high'; ctx.drawImage(im.cv, -im.cx, -im.cy); }
+  else { ctx.translate(x, y); ctx.rotate(((o.rot + an.r) * Math.PI) / 180); ctx.scale(o.scale * an.s, o.scale * an.s); paintLayer(ctx, o, W, src, an.chars); }
   ctx.restore();
 }
 
@@ -210,8 +291,8 @@ export function drawFrame(ctx, W, H, t, src) {
   else {
     const { a, b } = am, pr = am.p, la = t - a.start, lb = b ? t - b.start : 0;
     const fa = src.frame(a.c), fb = b && src.frame(b.c);
-    const main = (e, fr, local, tx) => drawVisual(ctx, W, H, e.c, local, fr, src, true, tx);
-    if (!b) { drawBg(ctx, W, H, fa); main(a, fa, la); }
+    const main = (e, fr, local, tx) => drawVisual(ctx, W, H, e.c, local, fr, src, null, tx);
+    if (!b) { const an = animOf(src, a.c, la, a.d, W, H); if (!covers(a.c, fa, W, H, an)) drawBg(ctx, W, H, fa); drawVisual(ctx, W, H, a.c, la, fa, src, an); }
     else {
       const dom = pr < 0.5 ? fa : fb, e = ease(pr);
       switch (am.type) {
@@ -235,7 +316,7 @@ export function drawFrame(ctx, W, H, t, src) {
   }
   for (const o of p.ovl) {
     if (t < o.start || t >= o.start + ovDur(o)) continue;
-    if (o.type === 'media') drawVisual(ctx, W, H, o, t - o.start, src.frame(o), src, false);
+    if (o.type === 'media') drawVisual(ctx, W, H, o, t - o.start, src.frame(o), src);
     else drawLayer(ctx, W, H, o, t, src);
   }
   ctx.restore();
@@ -244,7 +325,7 @@ export function drawFrame(ctx, W, H, t, src) {
 // caja de selección y prueba de toque (coordenadas del canvas)
 export function boxOf(ctx, o, W, H, fr) {
   if (o.type === 'media' || !o.type) {
-    if (!fr) return null; const g = geomVisual(o, fr, W, H, !o.type); return { cx: g.cx, cy: g.cy, w: g.w, h: g.h, rot: g.rot };
+    if (!fr) return null; const g = geomVisual(o, fr, W, H); return { cx: g.cx, cy: g.cy, w: g.w, h: g.h, rot: g.rot };
   }
   const b = layerBox(ctx, o, W, H); return { cx: W / 2 + o.x * W, cy: H / 2 + o.y * H, w: b.w, h: b.h, rot: o.rot };
 }

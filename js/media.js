@@ -1,10 +1,12 @@
 // Importación y análisis de medios: metadatos, miniaturas, audio decodificado y forma de onda.
-import { S, uid, db, bus, ac } from './core.js';
+import { S, uid, db, bus, ac, idle } from './core.js';
 
 // Mediabunny (lectura y escritura de MP4 con WebCodecs). Se carga aparte para que la app arranque aunque falle.
 const MB_URL = '../vendor/mediabunny.min.mjs';
 export let MB = null;
-export const mbReady = import(MB_URL).then((m) => (MB = m)).catch((e) => { console.error('No se pudo cargar Mediabunny', e); return null; });
+let mbP = null;
+export const loadMB = () => (mbP ||= import(MB_URL).then((m) => (MB = m)).catch((e) => { console.error('No se pudo cargar Mediabunny', e); return null; }));
+const imgCache = new Map(); // «id:lado» -> promesa con ._v al terminar
 const KIND = (f) => {
   const t = (f.type || '').toLowerCase(), n = (f.name || '').toLowerCase();
   if (t.startsWith('video/') || /\.(mov|mp4|m4v|webm|mkv|3gp)$/.test(n)) return 'video';
@@ -13,21 +15,40 @@ const KIND = (f) => {
   return null;
 };
 
+const asImg = (c) => Object.assign(c, { naturalWidth: c.width, naturalHeight: c.height, complete: true }); // canvas con la forma de un <img>
 function runtime(rec) {
   rec.url ||= URL.createObjectURL(rec.blob);
-  rec.thumbImgs ||= (rec.thumbs || []).map((d) => { const i = new Image(); i.src = d.url; return { t: d.t, img: i }; });
+  rec.thumbImgs ||= (rec.thumbs || []).map((d) => { const i = new Image(); i.decoding = 'async'; i.onload = () => bus.emit('thumb'); i.src = d.url; return { t: d.t, img: i }; });
   return rec;
 }
 export async function loadMediaRecord(id) {
   if (S.media.has(id)) return S.media.get(id);
-  const rec = await db.get('media', id); if (!rec) return null;
-  rec.blob ||= await db.get('blob', id); if (!rec.blob) return null;
+  const [rec, blob] = await Promise.all([db.get('media', id), db.get('blob', id)]); if (!rec) return null;
+  rec.blob ||= blob instanceof ArrayBuffer ? new Blob([blob], { type: rec.type }) : blob; if (!rec.blob) return null;
+  if (S.media.has(id)) return S.media.get(id);
   runtime(rec); S.media.set(id, rec); return rec;
 }
-async function persist(rec, withBlob = false) {
-  const { url, thumbImgs, _ab, _img, _abP, blob, ...store } = rec;
-  try { if (withBlob) await db.put('blob', blob, rec.id); await db.put('media', store); } catch (e) { console.warn('media no guardado', e); }
+// libera lo que ya no usa ningún proyecto abierto (audio decodificado, imágenes, URLs)
+export function releaseMedia(keep = new Set()) {
+  for (const [id, rec] of [...S.media]) {
+    if (keep.has(id) || rec._saving) continue;
+    if (rec.url) URL.revokeObjectURL(rec.url); rec._ab = rec._abP = rec.thumbImgs = null; S.media.delete(id);
+  }
+  for (const k of [...imgCache.keys()]) if (!S.media.has(k.split(':')[0])) imgCache.delete(k);
 }
+// guarda en segundo plano y en orden: la edición no espera a que un vídeo de cientos de MB se copie al almacén
+function persist(rec, withBlob = false) {
+  const write = async () => {
+    const { url, thumbImgs, _ab, _abP, _saving, blob, ...store } = rec;
+    try {
+      if (withBlob) try { await db.put('blob', blob, rec.id); } catch (e) { if (blob.size > 150e6) throw e; await db.put('blob', await blob.arrayBuffer(), rec.id); }
+      await db.put('media', store);
+    } catch (e) { console.warn('media no guardado', e); }
+  };
+  const mine = (rec._saving = (rec._saving || Promise.resolve()).then(write).then(() => { if (rec._saving === mine) rec._saving = null; }));
+  return mine;
+}
+export const savingMedia = () => Promise.all([...S.media.values()].map((r) => r._saving));
 
 // ---------- sondeo ----------
 async function probeVideo(rec) {
@@ -53,89 +74,99 @@ async function probeVideo(rec) {
     v.onerror = () => rej(new Error('Formato de vídeo no compatible'));
   });
 }
+const PREV = 1600; // lado mayor de las fotos en la vista previa
+// una sola decodificación de la foto: de ella salen la copia de vista previa y la miniatura
 async function probeImage(rec) {
-  const img = await loadImgEl(rec.url);
-  rec.w = img.naturalWidth; rec.h = img.naturalHeight; rec.dur = 0;
+  const img = await loadImgEl(rec.url); rec.w = img.naturalWidth; rec.h = img.naturalHeight; rec.dur = 0;
+  const pv = shrink(img, rec.w, rec.h, PREV), key = rec.id + ':' + PREV, p = Promise.resolve(pv); p._v = pv; imgCache.set(key, p);
+  const th = thumbCanvas(pv, pv.width, pv.height);
+  rec.opaque = /jpe?g|heic|heif/i.test(rec.type) || isOpaque(th);
+  rec.thumbs = [{ t: 0, url: th.toDataURL('image/jpeg', 0.72) }]; rec.thumbImgs = [{ t: 0, img: asImg(th) }];
 }
+function shrink(img, w, h, maxSide) {
+  const r = Math.min(1, maxSide / Math.max(w, h)), c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w * r)); c.height = Math.max(1, Math.round(h * r));
+  const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height); return c;
+}
+function isOpaque(c) { try { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4) if (d[i] < 255) return false; return true; } catch { return false; } }
 function loadImgEl(url) {
   return new Promise((res, rej) => { const i = new Image(); i.decoding = 'async'; i.onload = () => res(i); i.onerror = () => rej(new Error('Imagen no compatible')); i.src = url; });
 }
 
 // ---------- importación ----------
+let askedPersist = false;
 export async function importBlob(blob, { name, kind, src = 'file', meta = null } = {}) {
-  await mbReady;
   kind ||= KIND({ type: blob.type, name: name || '' });
   if (!kind) throw new Error('Tipo de archivo no compatible');
   const rec = { id: uid(), kind, name: name || (kind === 'audio' ? 'Audio' : kind === 'image' ? 'Foto' : 'Vídeo'), type: blob.type, size: blob.size, blob, src, meta, thumbs: [] };
   runtime(rec);
-  if (kind === 'video') await probeVideo(rec);
+  if (kind === 'video') { await loadMB(); await probeVideo(rec); }
   else if (kind === 'image') await probeImage(rec);
   else { const ab = await getAudioBuffer(rec); if (!ab) throw new Error('No se pudo leer el audio'); rec.dur = ab.duration; }
   S.media.set(rec.id, rec);
-  if (kind === 'image') await imageThumb(rec);
-  await persist(rec, true);
+  if (kind === 'audio') computePeaks(rec);
+  persist(rec, true);
   if (kind === 'video') backgroundWork(rec);
-  if (kind === 'audio') { computePeaks(rec); persist(rec); }
-  try { navigator.storage?.persist?.(); } catch {}
+  if (!askedPersist) { askedPersist = true; idle(() => { try { navigator.storage?.persist?.(); } catch {} }); }
   return rec;
 }
+// varias a la vez, manteniendo el orden; las fotos de dos en dos para no agotar la memoria del móvil
 export async function importFiles(files) {
-  const out = [];
-  for (const f of files) {
-    try { out.push(await importBlob(f, { name: f.name })); }
-    catch (e) { console.error(e); bus.emit('toast', `No se pudo importar ${f.name || 'el archivo'}: ${e.message}`); }
-  }
-  return out;
+  const list = [...files], out = new Array(list.length); let next = 0;
+  const lanes = list.some((f) => KIND(f) === 'image') ? 2 : 3;
+  const run = async () => {
+    while (next < list.length) {
+      const i = next++, f = list[i];
+      try { out[i] = await importBlob(f, { name: f.name }); }
+      catch (e) { console.error(e); bus.emit('toast', `No se pudo importar ${f.name || 'el archivo'}: ${e.message}`); }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(lanes, list.length) }, run)); return out.filter(Boolean);
 }
 async function backgroundWork(rec) {
+  const audio = rec.hasAudio ? getAudioBuffer(rec).then(() => { computePeaks(rec); bus.emit('media', rec.id); }).catch((e) => console.warn(e)) : null;
   try { await videoThumbs(rec); } catch (e) { console.warn(e); }
-  bus.emit('media', rec.id);
-  if (rec.hasAudio) { await getAudioBuffer(rec); computePeaks(rec); bus.emit('media', rec.id); }
-  persist(rec);
+  bus.emit('media', rec.id); await audio; persist(rec);
 }
 
 // ---------- miniaturas ----------
 const TH = 96;
-function toThumb(src, w, h) {
-  const r = Math.min(1, TH * 1.6 / Math.max(w, h)); const c = document.createElement('canvas');
+function thumbCanvas(src, w, h) {
+  const r = Math.min(1, TH * 1.6 / Math.max(w, h)), c = document.createElement('canvas');
   c.width = Math.max(2, Math.round(w * r)); c.height = Math.max(2, Math.round(h * r));
-  const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height);
-  return c.toDataURL('image/jpeg', 0.72);
-}
-async function imageThumb(rec) {
-  const img = await loadImgEl(rec.url);
-  rec.thumbs = [{ t: 0, url: toThumb(img, img.naturalWidth, img.naturalHeight) }];
-  rec.thumbImgs = null; runtime(rec);
+  const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height); return asImg(c);
 }
 async function videoThumbs(rec) {
   const n = Math.max(4, Math.min(40, Math.ceil(rec.dur / 1.2)));
   const times = Array.from({ length: n }, (_, i) => (rec.dur * (i + 0.5)) / n);
-  const out = [];
+  let out = [];
+  const show = () => { rec.thumbImgs = out.slice(); bus.emit('media', rec.id); };
   if (rec.decodable) {
     try {
       const input = new MB.Input({ source: new MB.BlobSource(rec.blob), formats: MB.ALL_FORMATS });
       const vt = await input.getPrimaryVideoTrack();
-      const sink = new MB.CanvasSink(vt, { height: TH, poolSize: 1 });
-      let i = 0;
-      for await (const wc of sink.canvasesAtTimestamps(times)) {
-        if (wc) out.push({ t: times[i], url: toThumb(wc.canvas, wc.canvas.width, wc.canvas.height) });
-        i++;
-        if (i % 6 === 0) { rec.thumbs = out.slice(); rec.thumbImgs = null; runtime(rec); bus.emit('media', rec.id); }
+      // con fotogramas clave cercanos basta con decodificar esos (uno por miniatura en vez de decenas)
+      let at = times;
+      try {
+        const ks = new MB.EncodedPacketSink(vt), keys = new Set();
+        for (const t of times) { const k = await ks.getKeyPacket(t, { metadataOnly: true }); if (k) keys.add(k.timestamp); }
+        if (keys.size >= Math.min(n, rec.dur / 2.5)) at = [...keys].sort((a, b) => a - b);
+      } catch {}
+      const sink = new MB.CanvasSink(vt, { height: TH, poolSize: 1 }); let i = 0;
+      for await (const wc of sink.canvasesAtTimestamps(at)) {
+        if (wc) out.push({ t: at[i], img: thumbCanvas(wc.canvas, wc.canvas.width, wc.canvas.height) });
+        if (++i === 1 || i % 8 === 0) show();
       }
       input.dispose?.();
-    } catch (e) { console.warn('miniaturas con WebCodecs fallaron', e); out.length = 0; }
+    } catch (e) { console.warn('miniaturas con WebCodecs fallaron', e); out = []; }
   }
   if (!out.length) {
     const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = rec.url;
     document.getElementById('vhost').append(v);
     await new Promise((r) => (v.readyState >= 1 ? r() : (v.onloadedmetadata = r)));
-    for (const t of times.slice(0, 16)) {
-      await seekEl(v, t);
-      out.push({ t, url: toThumb(v, v.videoWidth, v.videoHeight) });
-    }
-    v.remove(); v.src = '';
+    for (const t of times.slice(0, 16)) { await seekEl(v, t); out.push({ t, img: thumbCanvas(v, v.videoWidth, v.videoHeight) }); if (out.length % 4 === 1) show(); }
+    v.removeAttribute('src'); v.load(); v.remove();
   }
-  rec.thumbs = out; rec.thumbImgs = null; runtime(rec);
+  show(); rec.thumbs = out.map((d) => ({ t: d.t, url: d.img.toDataURL('image/jpeg', 0.72) }));
 }
 export function seekEl(v, t) {
   return new Promise((res) => {
@@ -160,24 +191,13 @@ async function decodeAudio(rec) {
       const at = await input.getPrimaryAudioTrack();
       if (!at) { rec.hasAudio = false; return null; }
       if (await at.canDecode()) {
-        const parts = []; let sr = 0, ch = 1, end = 0;
-        for await (const wb of new MB.AudioBufferSink(at).buffers()) {
-          parts.push(wb); sr ||= wb.buffer.sampleRate; ch = Math.max(ch, wb.buffer.numberOfChannels); end = Math.max(end, wb.timestamp + wb.buffer.duration);
+        const D = await at.computeDuration(); let out = null, sr = 0, chs = 1, len = 0;
+        for await (const { buffer, timestamp } of new MB.AudioBufferSink(at).buffers()) {
+          if (!out) { sr = buffer.sampleRate; chs = Math.min(2, buffer.numberOfChannels); len = Math.max(1, Math.ceil(D * sr) + 1); out = new AudioBuffer({ length: len, numberOfChannels: chs, sampleRate: sr }); }
+          const off = Math.max(0, Math.round(timestamp * sr)), room = len - off; if (room <= 0) continue;
+          for (let c = 0; c < chs; c++) { const data = buffer.getChannelData(Math.min(c, buffer.numberOfChannels - 1)); out.copyToChannel(room < data.length ? data.subarray(0, room) : data, c, off); }
         }
-        input.dispose?.();
-        if (parts.length) {
-          const chs = Math.min(2, ch), len = Math.ceil(end * sr);
-          const out = new AudioBuffer({ length: Math.max(1, len), numberOfChannels: chs, sampleRate: sr });
-          for (const { buffer, timestamp } of parts) {
-            const off = Math.max(0, Math.round(timestamp * sr));
-            for (let c = 0; c < chs; c++) {
-              const data = buffer.getChannelData(Math.min(c, buffer.numberOfChannels - 1));
-              const room = len - off; if (room <= 0) continue;
-              out.copyToChannel(room < data.length ? data.subarray(0, room) : data, c, off);
-            }
-          }
-          return out;
-        }
+        if (out) { input.dispose?.(); return out; }
       }
       input.dispose?.();
     } catch (e) { console.warn('audio con WebCodecs falló', e); }
@@ -202,27 +222,22 @@ export function computePeaks(rec) {
   rec.peaks = out;
 }
 
-// ---------- imágenes a resolución de vista previa o completa ----------
-const imgCache = new Map();
-export function getImage(mid, maxSide = 1600) {
+// ---------- imágenes a la resolución que haga falta ----------
+export function getImage(mid, maxSide = PREV) {
   const key = mid + ':' + maxSide;
-  if (!imgCache.has(key)) imgCache.set(key, (async () => {
-    const rec = S.media.get(mid); const img = await loadImgEl(rec.url);
-    const w = img.naturalWidth, hh = img.naturalHeight, r = Math.min(1, maxSide / Math.max(w, hh));
-    if (r >= 0.999) return img;
-    const c = document.createElement('canvas'); c.width = Math.round(w * r); c.height = Math.round(hh * r);
-    const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height);
-    return c;
-  })());
+  if (!imgCache.has(key)) {
+    const p = (async () => { const rec = S.media.get(mid), img = await loadImgEl(rec.url); return (p._v = shrink(img, img.naturalWidth, img.naturalHeight, maxSide)); })();
+    p.catch(() => imgCache.delete(key)); imgCache.set(key, p);
+  }
   return imgCache.get(key);
 }
 export function imageNow(mid, maxSide = 1600) { const p = imgCache.get(mid + ':' + maxSide); return p && p._v; }
-export async function warmImage(mid, maxSide = 1600) { const p = getImage(mid, maxSide); p._v = await p; return p._v; }
-export function dropImageCache() { imgCache.clear(); }
+export const warmImage = (mid, maxSide = PREV) => getImage(mid, maxSide);
+export function dropImages(sizes) { for (const k of [...imgCache.keys()]) if (sizes.includes(+k.split(':')[1])) imgCache.delete(k); }
 
 // ---------- congelar fotograma ----------
 export async function grabFrame(rec, t) {
-  let canvas = null; await mbReady;
+  let canvas = null; await loadMB();
   if (rec.decodable && MB) {
     try {
       const input = new MB.Input({ source: new MB.BlobSource(rec.blob), formats: MB.ALL_FORMATS });

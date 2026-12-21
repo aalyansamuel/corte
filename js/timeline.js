@@ -1,16 +1,19 @@
 // Línea de tiempo estilo CapCut: cabezal fijo en el centro, desplazamiento nativo, pellizco para zoom,
 // tiradores para recortar y arrastre para mover superposiciones y audio.
-import { S, bus, layoutMain, projDur, mainEnd, ovDur, clamp, touch, changed, select, findSel, fmt } from './core.js';
+// El dibujo vive dentro de la zona desplazable y cubre más ancho del que se ve: al moverse o reproducir
+// lo desplaza el navegador, sin repintar; solo se vuelve a dibujar al acercarse al borde o si algo cambia.
+import { S, bus, layoutMain, projDur, mainEnd, ovDur, clamp, touch, changed, select, fmt } from './core.js';
 import { seek, pause } from './player.js';
 
-let wrap, sc, sp, cv, ctx, vw = 0, vh = 0, dpr = 1, lastSet = -1, raf = 0;
+let wrap, sc, sp, cv, ctx, vw = 0, vh = 0, dpr = 1, lastSet = NaN, raf = 0, hold = false;
+let wheelT = 0, M = 0, CW = 0, ox = 0, pa = 0, pb = -1, liteUntil = 0, fullT = 0; // margen, ancho del dibujo, origen y tramo pintado (px del contenido)
 const RULER = 22, MAIN_Y = 30, MAIN_H = 54, HANDLE = 14;
 const COLORS = { text: '#7c5cff', sticker: '#ff9f0a', song: '#ff375f', media: '#0a84ff' };
 let geo = { rows: [], arows: [], rowH: 24, arowH: 28, oy: 0, ay: 0 };
 export const TL = { onTapAdd: null, onTapTransition: null };
 
 export function initTimeline() {
-  wrap = document.getElementById('tl'); sc = document.getElementById('tlS'); sp = document.getElementById('tlSp'); cv = document.getElementById('tlC'); ctx = cv.getContext('2d');
+  wrap = document.getElementById('tl'); sc = document.getElementById('tlS'); sp = document.getElementById('tlSp'); cv = document.getElementById('tlC'); ctx = cv.getContext('2d'); sp.append(cv);
   new ResizeObserver(resize).observe(wrap);
   sc.addEventListener('scroll', onScroll, { passive: true });
   sc.addEventListener('touchstart', onTouchStart, { passive: false });
@@ -18,30 +21,37 @@ export function initTimeline() {
   sc.addEventListener('touchend', onTouchEnd, { passive: false });
   sc.addEventListener('touchcancel', onTouchEnd, { passive: false });
   sc.addEventListener('pointerdown', onPointerDown);
-  sc.addEventListener('wheel', (e) => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoomBy(Math.exp(-e.deltaY / 200)); } }, { passive: false });
-  for (const ev of ['change', 'select', 'media']) bus.on(ev, () => { updateSpacer(); draw(); });
-  bus.on('time', () => { syncScroll(); draw(); });
+  sc.addEventListener('wheel', (e) => { hold = true; clearTimeout(wheelT); wheelT = setTimeout(() => (hold = false), 250); if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoomBy(Math.exp(-e.deltaY / 200)); } }, { passive: false });
+  bus.on('change', () => { updateSpacer(); draw(true); });
+  for (const ev of ['select', 'media', 'thumb']) bus.on(ev, () => { updateSpacer(); draw(); });
+  bus.on('time', syncScroll);
 }
 function resize() {
-  dpr = Math.min(3, window.devicePixelRatio || 1); vw = wrap.clientWidth; vh = wrap.clientHeight;
-  cv.width = Math.round(vw * dpr); cv.height = Math.round(vh * dpr); updateSpacer(); syncScroll(); draw();
+  dpr = Math.min(3, window.devicePixelRatio || 1); vw = wrap.clientWidth; vh = wrap.clientHeight; M = Math.round(vw * 0.7); CW = vw + 2 * M;
+  cv.width = Math.round(CW * dpr); cv.height = Math.round(vh * dpr); cv.style.width = CW + 'px'; cv.style.height = vh + 'px'; updateSpacer(); sl = sc.scrollLeft; syncScroll(); draw();
 }
-export function updateSpacer() { if (!sp || !S.project) return; sp.style.width = Math.ceil(projDur() * S.pps + vw) + 'px'; }
+let spW = 0;
+export function updateSpacer() { if (!sp || !S.project) return; const w = Math.ceil(projDur() * S.pps + vw); if (w !== spW) { spW = w; sp.style.width = w + 'px'; } }
+let sl = 0; // desplazamiento actual, sin obligar al navegador a recalcular la página
 export function syncScroll() {
   if (!sc || !S.project) return; const want = Math.round(S.t * S.pps);
-  if (Math.abs(sc.scrollLeft - want) >= 1) { lastSet = want; sc.scrollLeft = want; lastSet = sc.scrollLeft; }
+  if (Math.abs(sl - want) >= 1) { sc.scrollLeft = want; sl = lastSet = want; edge(); }
+}
+function edge() { // ¿queda poco dibujo por alguno de los lados?
+  const m = Math.min(40, M / 4); if ((sl < pa + m && pa > 0) || (sl + vw > pb - m && pb < spW)) draw();
 }
 function onScroll() {
-  if (Math.abs(sc.scrollLeft - lastSet) < 1.5) { draw(); return; }
-  lastSet = -1;
+  const x = sc.scrollLeft; if (Math.abs(x - lastSet) < 1.5 || (S.playing && !hold)) return; // lo hemos movido nosotros
+  sl = x; lastSet = NaN; edge();
   if (S.playing) pause();
-  seek(sc.scrollLeft / S.pps);
+  seek(x / S.pps, true);
 }
-export function zoomBy(f) { S.pps = clamp(S.pps * f, 6, 600); updateSpacer(); syncScroll(); draw(); }
+export function zoomBy(f) { S.pps = clamp(S.pps * f, 6, 600); updateSpacer(); syncScroll(); draw(true); }
 export function fitZoom() { const T = projDur(); if (T > 0 && vw) S.pps = clamp((vw * 0.8) / T, 6, 220); updateSpacer(); syncScroll(); draw(); }
 
-const X = (t) => t * S.pps - sc.scrollLeft + vw / 2;
-const T_ = (x) => (x + sc.scrollLeft - vw / 2) / S.pps;
+const V = (t) => t * S.pps - sl + vw / 2;  // posición en pantalla (para los toques)
+const X = (t) => t * S.pps - ox + vw / 2;  // posición en el dibujo
+let ca = 0, cb = 0;                        // tramo del dibujo que se está pintando
 function rowsFor(list, st, du) {
   const ends = [], pos = new Map();
   for (const it of [...list].sort((a, b) => st(a) - st(b))) {
@@ -66,23 +76,30 @@ function rects() {
 }
 
 // ---------- dibujo ----------
-export function draw() { if (!raf) raf = requestAnimationFrame(paint); }
+// `lite`: mientras se arrastra o se hace zoom solo se pinta lo visible; el resto, al terminar
+export function draw(lite = false) {
+  if (lite) { liteUntil = performance.now() + 140; clearTimeout(fullT); fullT = setTimeout(() => draw(), 160); }
+  if (!raf) raf = requestAnimationFrame(paint);
+}
 function rr(x, y, w, h, r) { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); }
 function paint() {
   raf = 0; if (!S.project || !vw) return;
   layout();
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, vw, vh);
+  const lite = performance.now() < liteUntil;
+  const o0 = Math.max(0, Math.min(Math.round(sl) - M, spW - CW)); if (o0 !== ox) { ox = o0; cv.style.transform = `translateX(${ox}px)`; }
+  ca = lite ? Math.max(0, sl - ox - 30) : 0; cb = lite ? Math.min(CW, sl - ox + vw + 30) : CW; pa = ox + ca; pb = ox + cb;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, CW, vh);
   // regla
   const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120], step = steps.find((s) => s * S.pps >= 64) || 300, T = projDur();
   ctx.fillStyle = '#7d7d86'; ctx.font = '10px -apple-system,sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
-  const t0 = Math.max(0, Math.floor(T_(0) / step) * step);
-  for (let t = t0; t <= T_(vw) && t <= T + step; t += step) {
+  const at = (x) => (x + ox - vw / 2) / S.pps, t0 = Math.max(0, Math.floor(at(ca) / step) * step), t1 = Math.min(at(cb), T + step);
+  for (let t = t0; t <= t1; t += step) {
     const x = X(t); ctx.fillText(step < 1 && t % 1 ? '' : fmt(t), x, 10);
     ctx.fillRect(x - 0.5, 17, 1, 4); const hx = X(t + step / 2); ctx.fillRect(hx - 0.5, 19, 1, 2);
   }
   const R = rects(), sel = S.sel;
   for (const r of R) {
-    const x0 = X(r.t0), x1 = X(r.t1); if (x1 < -20 || x0 > vw + 20) continue;
+    const x0 = X(r.t0), x1 = X(r.t1); if (x1 < ca - 20 || x0 > cb + 20) continue;
     const w = Math.max(2, x1 - x0 - (r.k === 'main' ? 2 : 1));
     if (r.k === 'main') drawMain(r, x0, w);
     else if (r.k === 'ovl') drawBar(r, x0, w, COLORS[r.item.type] || '#666', ovlLabel(r.item));
@@ -92,7 +109,7 @@ function paint() {
   const L = layoutMain();
   L.forEach((e, i) => {
     if (i >= L.length - 1) return; const x = X(L[i + 1].start) - 1, y = MAIN_Y + MAIN_H / 2;
-    if (x < -20 || x > vw + 20) return;
+    if (x < ca - 20 || x > cb + 20) return;
     ctx.fillStyle = e.c.tr.type !== 'none' ? '#ffd60a' : '#fff'; rr(x - 9, y - 9, 18, 18, 4); ctx.fill();
     ctx.fillStyle = '#111'; ctx.beginPath(); ctx.moveTo(x - 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x - 5, y + 4.5); ctx.closePath(); ctx.moveTo(x + 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x + 5, y + 4.5); ctx.closePath(); ctx.fill();
   });
@@ -117,11 +134,11 @@ function drawMain(r, x0, w) {
   const th = rec && rec.thumbImgs;
   if (th && th.length) {
     const ar = clamp((rec.w || 9) / (rec.h || 16), 0.56, 1.78), tw = hh * ar;
-    const xs = Math.max(x0, -tw), xe = Math.min(x0 + w, vw + tw);
+    const xs = Math.max(x0, ca - tw), xe = Math.min(x0 + w, cb + tw); let j = 0;
     for (let x = x0 + Math.floor((xs - x0) / tw) * tw; x < xe; x += tw) {
       const src = c.kind === 'image' ? 0 : c.in + ((x + tw / 2 - x0) / S.pps) * c.speed;
-      let b = th[0]; for (const q of th) if (Math.abs(q.t - src) < Math.abs(b.t - src)) b = q;
-      const im = b.img; if (!im.naturalWidth) continue;
+      while (j < th.length - 1 && Math.abs(th[j + 1].t - src) <= Math.abs(th[j].t - src)) j++; // van en orden
+      const im = th[j].img; if (!im.naturalWidth) continue;
       const s = Math.max(tw / im.naturalWidth, hh / im.naturalHeight);
       ctx.drawImage(im, x + (tw - im.naturalWidth * s) / 2, y + (hh - im.naturalHeight * s) / 2, im.naturalWidth * s, im.naturalHeight * s);
     }
@@ -134,40 +151,43 @@ function drawMain(r, x0, w) {
   ctx.restore();
 }
 function ovlLabel(o) { return o.type === 'text' ? 'T  ' + o.text.replace(/\n/g, ' ') : o.type === 'sticker' ? o.emoji : o.type === 'song' ? '♪  ' + o.title : (S.media.get(o.mid)?.name || 'Superposición'); }
+// el nombre se repite a lo largo de las barras largas para que siempre se vea alguno
+function tag(txt, x0, w, y) { const st = Math.max(vw * 0.8, ctx.measureText(txt).width + 60); for (let x = x0 + 7; x < x0 + w && x < cb; x += st) if (x > ca - st) ctx.fillText(txt, x, y); }
 function drawBar(r, x0, w, col, label) {
   ctx.save(); rr(x0, r.y, w, r.h, 5); ctx.fillStyle = col; ctx.fill(); ctx.clip();
   if (r.item.type === 'media') { const rec = S.media.get(r.item.mid), im = rec?.thumbImgs?.[0]?.img; if (im && im.naturalWidth) { const s = r.h / im.naturalHeight; ctx.globalAlpha = 0.85; ctx.drawImage(im, x0, r.y, im.naturalWidth * s, r.h); ctx.globalAlpha = 1; } }
   ctx.fillStyle = '#fff'; ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText(label, Math.max(x0, 0) + 7, r.y + r.h / 2 + 0.5); ctx.restore();
+  tag(label, x0, w, r.y + r.h / 2 + 0.5); ctx.restore();
 }
 function drawAudio(r, x0, w) {
   const a = r.item, rec = S.media.get(a.mid);
   ctx.save(); rr(x0, r.y, w, r.h, 5); ctx.fillStyle = '#16573f'; ctx.fill(); ctx.clip();
   const pk = rec && rec.peaks;
   if (pk) {
-    ctx.fillStyle = '#3ddc97'; const xs = Math.max(x0, 0), xe = Math.min(x0 + w, vw), mid = r.y + r.h / 2;
+    ctx.fillStyle = '#3ddc97'; const xs = x0 + Math.max(0, Math.ceil((ca - x0) / 3)) * 3, xe = Math.min(x0 + w, cb), mid = r.y + r.h / 2; ctx.beginPath();
     for (let x = xs; x < xe; x += 3) {
       const st = a.in + ((x - x0) / S.pps) * (a.speed || 1), i = Math.floor(st * 50), v = pk[i] || 0;
       let g = a.vol; if (a.fadeIn && (x - x0) / S.pps < a.fadeIn) g *= ((x - x0) / S.pps) / a.fadeIn; const rem = (x0 + w - x) / S.pps; if (a.fadeOut && rem < a.fadeOut) g *= rem / a.fadeOut;
-      const hh = Math.max(1, v * Math.min(1, g) * (r.h - 8)); ctx.fillRect(x, mid - hh / 2, 2, hh);
+      const hh = Math.max(1, v * Math.min(1, g) * (r.h - 8)); ctx.rect(x, mid - hh / 2, 2, hh);
     }
+    ctx.fill();
   }
   ctx.fillStyle = '#eafff4'; ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  ctx.fillText('♪ ' + (a.name || 'Audio'), Math.max(x0, 0) + 7, r.y + 3); ctx.restore();
+  tag('♪ ' + (a.name || 'Audio'), x0, w, r.y + 3); ctx.restore();
 }
 
 // ---------- gestos ----------
 function hit(x, y) {
   const R = rects(), sel = S.sel && R.find((r) => r.id === S.sel.id);
   if (sel && y >= sel.y - 6 && y <= sel.y + sel.h + 6) {
-    const x0 = X(sel.t0), x1 = X(sel.t1);
+    const x0 = V(sel.t0), x1 = V(sel.t1);
     if (x >= x0 - HANDLE - 6 && x <= x0 + 6) return { type: 'handle', r: sel, side: 'L' };
     if (x >= x1 - 6 && x <= x1 + HANDLE + 6) return { type: 'handle', r: sel, side: 'R' };
   }
   const L = layoutMain();
-  for (let i = 0; i < L.length - 1; i++) { const tx = X(L[i + 1].start); if (Math.abs(x - tx) < 13 && Math.abs(y - (MAIN_Y + MAIN_H / 2)) < 14) return { type: 'tr', i }; }
-  const ax = X(mainEnd()) + 14; if (x >= ax - 4 && x <= ax + 40 && y >= MAIN_Y - 4 && y <= MAIN_Y + MAIN_H + 4) return { type: 'add' };
-  for (const r of R) if (y >= r.y && y <= r.y + r.h && x >= X(r.t0) && x <= X(r.t1)) return { type: 'item', r };
+  for (let i = 0; i < L.length - 1; i++) { const tx = V(L[i + 1].start); if (Math.abs(x - tx) < 13 && Math.abs(y - (MAIN_Y + MAIN_H / 2)) < 14) return { type: 'tr', i }; }
+  const ax = V(mainEnd()) + 14; if (x >= ax - 4 && x <= ax + 40 && y >= MAIN_Y - 4 && y <= MAIN_Y + MAIN_H + 4) return { type: 'add' };
+  for (const r of R) if (y >= r.y && y <= r.y + r.h && x >= V(r.t0) && x <= V(r.t1)) return { type: 'item', r };
   return null;
 }
 let G = null; // gesto activo
@@ -215,27 +235,28 @@ function end(x, y) {
 }
 let pinch = null;
 function onTouchStart(e) {
+  hold = true;
   if (e.touches.length === 2) { e.preventDefault(); G = null; const [a, b] = e.touches; pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), pps: S.pps }; return; }
   if (e.touches.length !== 1) return;
   const p = local(e.touches[0]); if (begin(p.x, p.y)) e.preventDefault();
 }
 function onTouchMove(e) {
-  if (pinch && e.touches.length === 2) { e.preventDefault(); const [a, b] = e.touches; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); S.pps = clamp((pinch.pps * d) / pinch.d, 6, 600); updateSpacer(); syncScroll(); draw(); return; }
+  if (pinch && e.touches.length === 2) { e.preventDefault(); const [a, b] = e.touches; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); S.pps = clamp((pinch.pps * d) / pinch.d, 6, 600); updateSpacer(); syncScroll(); draw(true); return; }
   if (!G) return; const p = local(e.touches[0]);
   if (G.mode === 'tap') { if (Math.hypot(p.x - G.x0, p.y - G.y0) > 8) G.moved = true; return; }
   e.preventDefault(); moveTo(p.x);
 }
 function onTouchEnd(e) {
+  if (!e.touches.length) hold = false;
   if (pinch) { if (e.touches.length < 2) pinch = null; G = null; return; }
   if (!G) return; const t = e.changedTouches[0], p = local(t);
   if (G.mode !== 'tap') e.preventDefault(); end(p.x, p.y);
 }
 function onPointerDown(e) {
   if (e.pointerType === 'touch') return;
-  const p = local(e); const grabbed = begin(p.x, p.y), sl0 = sc.scrollLeft; e.preventDefault();
+  const p = local(e), sl0 = sc.scrollLeft; begin(p.x, p.y); e.preventDefault();
+  hold = true;
   const mv = (ev) => { const q = local(ev); if (G && G.mode === 'tap') { if (Math.abs(q.x - p.x) > 4) G.moved = true; sc.scrollLeft = sl0 - (q.x - p.x); } else moveTo(q.x); };
-  const up = (ev) => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); const q = local(ev); end(q.x, q.y); };
+  const up = (ev) => { hold = false; removeEventListener('pointermove', mv); removeEventListener('pointerup', up); const q = local(ev); end(q.x, q.y); };
   addEventListener('pointermove', mv); addEventListener('pointerup', up);
-  void grabbed;
 }
-export function selectedRectVisible() { const s = S.sel && findSel(); return !!s; }

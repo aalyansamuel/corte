@@ -16,7 +16,18 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bebas+Neue&family=Caveat:wght@700&family=Montserrat:wght@500;800;900&family=Oswald:wght@600&family=Pacifico&family=Permanent+Marker&family=Playfair+Display:ital,wght@0,700;1,700&display=swap">
+<link rel="modulepreload" href="js/app.js">
+<link rel="modulepreload" href="js/core.js">
+<link rel="modulepreload" href="js/media.js">
+<link rel="modulepreload" href="js/player.js">
+<link rel="modulepreload" href="js/render.js">
+<link rel="modulepreload" href="js/gl.js">
+<link rel="modulepreload" href="js/timeline.js">
+<link rel="modulepreload" href="js/ui.js">
+<link rel="modulepreload" href="js/kit.js">
+<link rel="modulepreload" href="js/panels.js">
+<link rel="modulepreload" href="js/music.js">
+<link rel="modulepreload" href="js/export.js">
 <style>
 :root{--bg:#000;--s1:#121214;--s2:#1d1d20;--s3:#2b2b30;--line:#34343a;--ink:#f5f5f7;--mut:#9b9ba3;--acc:#ffd60a;--acc-ink:#121212;--red:#ff453a;--green:#32d74b;--blue:#0a84ff;--st:env(safe-area-inset-top);--sb:env(safe-area-inset-bottom);color-scheme:dark}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
@@ -147,8 +158,8 @@ svg.i{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 #tl{position:relative;flex:none;height:clamp(178px,30vh,250px);background:var(--s1);border-top:1px solid #1f1f22}
 #tlS{position:absolute;inset:0;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;touch-action:pan-x;scrollbar-width:none}
 #tlS::-webkit-scrollbar{display:none}
-#tlSp{height:1px}
-#tlC{position:absolute;inset:0;pointer-events:none;width:100%;height:100%}
+#tlSp{height:100%;position:relative;overflow:hidden}
+#tlC{position:absolute;left:0;top:0;pointer-events:none;will-change:transform}
 #tlPh{position:absolute;top:4px;bottom:0;left:50%;width:2px;margin-left:-1px;background:#fff;border-radius:1px;pointer-events:none;box-shadow:0 0 4px rgba(0,0,0,.6)}
 #tools{flex:none;display:flex;overflow-x:auto;gap:2px;padding:6px 6px calc(var(--sb) + 6px);background:var(--s1);border-top:1px solid #1f1f22;scrollbar-width:none;min-height:calc(var(--sb) + 70px)}
 #tools::-webkit-scrollbar{display:none}
@@ -174,7 +185,7 @@ svg.i{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stro
    <button class="ibtn" id="bRedo" aria-label="Rehacer"><svg class="i"><use href="#i-redo"/></svg></button>
   </div>
  </div>
- <div id="tl"><div id="tlS"><div id="tlSp"></div></div><canvas id="tlC"></canvas><div id="tlPh"></div></div>
+ <div id="tl"><div id="tlS"><div id="tlSp"><canvas id="tlC"></canvas></div></div><div id="tlPh"></div></div>
  <nav id="tools"></nav>
 </section>
 
@@ -211,6 +222,11 @@ input.inp{width:100%;height:44px;background:var(--s2);border:0;border-radius:12p
 .it .tx b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .it .tx span{display:block;font-size:12px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .it .ibtn{width:40px;height:40px;background:var(--s2)}
+.it .use{background:var(--acc);color:#000}
+img.art{object-fit:cover}
+.it.song{content-visibility:auto;contain-intrinsic-size:auto 65px}
+.spin{width:18px;height:18px;border-radius:50%;border:2.5px solid rgba(0,0,0,.25);border-top-color:#000;animation:sp .7s linear infinite}
+@keyframes sp{to{transform:rotate(1turn)}}
 .tabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:8px 0}
 .tabs button{flex:none;height:32px;padding:0 13px;border-radius:16px;background:var(--s2);font-size:13px;font-weight:600;color:#cfcfd6}
 .tabs button.on{background:#fff;color:#000}

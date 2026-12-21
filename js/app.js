@@ -1,10 +1,11 @@
 // Arranque, pantalla de inicio, proyectos y flujo rápido «Foto + canción».
-import { S, bus, $, h, icon, newProject, saveProject, db, toast, dialog, promptDlg, confirmDlg, fmt, projDur, changed, touch, mkClip, busy, uid, IN_CLAUDE } from './core.js';
-import { loadMediaRecord, importFiles } from './media.js';
+import { S, bus, $, h, icon, newProject, saveProject, db, toast, dialog, promptDlg, confirmDlg, fmt, projDur, changed, touch, mkClip, busy, uid, idle, IN_CLAUDE } from './core.js';
+import { loadMediaRecord, importFiles, loadMB, getAudioBuffer, releaseMedia } from './media.js';
 import { initPlayer, resizePreview, seek, pause, dropAllVideos, PV, requestDraw } from './player.js';
 import { initTimeline, fitZoom } from './timeline.js';
 import { initUI, renderTools, updateHeader, UI, addMain } from './ui.js';
-import { openMusic } from './music.js';
+import { openMusic, prefetchMusic } from './music.js';
+import { fontCss, clearCaches } from './render.js';
 import { openSheet, closeSheet } from './kit.js';
 
 function showView(id) { for (const v of document.querySelectorAll('.view')) v.classList.toggle('on', v.id === id); }
@@ -21,13 +22,21 @@ async function openProject(p) {
   S.project = p; S.hist = []; S.fut = []; S.sel = null; S.t = 0;
   showView('editor');
   const missing = [];
-  for (const id of usedMids(p)) { const r = await loadMediaRecord(id).catch(() => null); if (!r) missing.push(id); else if (r.kind === 'audio' || r.meta?.artMid) loadMediaRecord(r.meta?.artMid || '').catch(() => {}); }
+  await Promise.all([...usedMids(p)].map(async (id) => { const r = await loadMediaRecord(id).catch(() => null); if (!r) missing.push(id); else if (r.meta?.artMid) loadMediaRecord(r.meta.artMid).catch(() => {}); }));
+  if (S.project !== p) return;
   if (missing.length) {
     const ms = new Set(missing);
     p.main = p.main.filter((c) => !ms.has(c.mid)); p.ovl = p.ovl.filter((o) => !o.mid || !ms.has(o.mid)); p.aud = p.aud.filter((a) => !ms.has(a.mid));
     toast('Algunos archivos de este proyecto ya no están disponibles');
   }
-  resizePreview(); fitZoom(); updateHeader(); renderTools(); seek(0); bus.emit('change'); requestDraw();
+  resizePreview(); fitZoom(); updateHeader(); renderTools(); seek(0); bus.emit('change'); requestDraw(); getReady();
+}
+// con el proyecto ya en pantalla: sonido, fuentes, exportador y música quedan preparados
+function getReady() {
+  idle(async () => {
+    const p = S.project; if (!p) return; prefetchMusic(); fontCss(); await loadMB();
+    for (const id of new Set([...p.aud, ...p.main.filter((c) => !c.mute), ...p.ovl].map((x) => x.mid))) { if (S.project !== p) return; const r = S.media.get(id); if (r && r.kind !== 'image' && !r._ab) { await getAudioBuffer(r); bus.emit('media', id); } }
+  });
 }
 function snapshotThumb() {
   try { const c = document.createElement('canvas'), k = 240 / Math.max(PV.W, PV.H); c.width = Math.round(PV.W * k); c.height = Math.round(PV.H * k); c.getContext('2d').drawImage(PV.canvas, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.7); } catch { return null; }
@@ -35,8 +44,8 @@ function snapshotThumb() {
 async function goHome() {
   pause(); closeSheet(); if (!S.project) return showView('home');
   if (S.project.main.length) S.project.thumb = snapshotThumb();
-  await saveProject(S.project); dropAllVideos(); S.project = null; S.sel = null;
-  showView('home'); renderHome();
+  const p = S.project; dropAllVideos(); S.project = null; S.sel = null; S.hist = []; S.fut = []; releaseMedia(); clearCaches();
+  showView('home'); await saveProject(p); renderHome();
 }
 async function renderHome() {
   const list = $('#plist'); list.innerHTML = '';
@@ -67,7 +76,7 @@ async function projectMenu(it) {
 function newFlow() {
   const p = newProject(); S.project = p; S.hist = []; S.fut = []; S.sel = null; S.t = 0;
   showView('editor'); resizePreview(); updateHeader(); renderTools(); bus.emit('change');
-  addMain(); saveProject(p);
+  addMain(); saveProject(p); getReady();
 }
 function quickFlow() {
   const f = $('#fMedia'); f.value = ''; f.multiple = true; f.accept = 'image/*';
@@ -100,8 +109,9 @@ function tips() {
       tip('1 · Importa los originales', 'Al elegir fotos o vídeos, si el selector muestra «Opciones», elige el formato «Actual» para que iOS no los recomprima. Al importar verás la resolución y los Mbps del archivo.'),
       tip('2 · Exporta a la medida', 'Para Instagram: 1080p · 30 fps · Máxima (botón «Ajuste ideal para Instagram»). Para guardar en tu galería: 4K. Sin marca de agua.'),
       tip('3 · Sube sin perder calidad', 'En Instagram: Ajustes y privacidad › Calidad de archivos multimedia › activa «Subir con la calidad más alta». Sube el vídeo ya exportado en vez de añadir la música dentro de Instagram.'),
-      tip('4 · Música', '«Tendencias» y «Resultados» son fragmentos de 30 s de iTunes y Deezer para uso personal; Instagram puede silenciar música con derechos. «Sin copyright» trae canciones completas con licencia Creative Commons.'),
-      tip('5 · Instálala', 'En Safari: Compartir › «Añadir a pantalla de inicio». Funciona sin conexión (salvo la búsqueda de música) y guarda tus proyectos en el iPhone.'));
+      tip('4 · Música', 'La búsqueda funciona mientras escribes. «Tendencias» y «Resultados» son fragmentos de 30 s (en iPhone, de Deezer) para uso personal; Instagram puede silenciar música con derechos. «Sin copyright» trae canciones completas con licencia Creative Commons.'),
+      tip('5 · Copia directa', 'Si solo añades música o ajustas el volumen de un vídeo, al exportar aparece «⚡ Copia directa»: la imagen original se guarda tal cual, sin recomprimir y en segundos. También conserva el HDR.'),
+      tip('6 · Instálala', 'En Safari: Compartir › «Añadir a pantalla de inicio». Funciona sin conexión (salvo la búsqueda de música) y guarda tus proyectos en el iPhone.'));
   });
 }
 
@@ -116,6 +126,10 @@ function boot() {
   document.addEventListener('visibilitychange', () => { if (document.hidden && S.project) { if (S.project.main.length) S.project.thumb = snapshotThumb(); saveProject(S.project); } });
   addEventListener('error', (e) => console.error('Error:', e.message));
   renderHome();
-  if ('serviceWorker' in navigator && location.protocol === 'https:' && !IN_CLAUDE) navigator.serviceWorker.register('sw.js').catch(() => {});
+  idle(() => { loadMB(); fontCss(); });
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && !IN_CLAUDE) {
+    const had = !!navigator.serviceWorker.controller; navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !S.project) location.reload(); }); // versión nueva: se aplica sola si no estás editando
+  }
 }
 boot();

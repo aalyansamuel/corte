@@ -5,7 +5,7 @@ import * as P from './panels.js';
 import { boxOf, inBox } from './render.js';
 import { PV, play, pause, toggle, seek, requestDraw, previewSource, resizePreview } from './player.js';
 import { TL, fitZoom } from './timeline.js';
-import { importFiles, grabFrame } from './media.js';
+import { importFiles, grabFrame, loadMB } from './media.js';
 import { openMusic, openFragment, pickAudioFile } from './music.js';
 import { openExport } from './export.js';
 
@@ -32,10 +32,15 @@ export function initUI() {
   initStageGestures(); initKeys();
 }
 export function updateHeader() {
-  if (!S.project) return; $('#eName').textContent = S.project.name;
+  if (!S.project) return; const n = $('#eName'); if (n.textContent !== S.project.name) n.textContent = S.project.name;
   $('#bUndo').disabled = !S.hist.length; $('#bRedo').disabled = !S.fut.length;
 }
-function updateTime() { if (S.project) $('#eTime').innerHTML = `<b>${fmt(S.t)}</b> / ${fmt(projDur())}`; }
+let tNow = null, tAll = null, tTxt = '';
+function updateTime() {
+  if (!S.project) return; const a = fmt(S.t), b = fmt(projDur()); if (a + b === tTxt) return; tTxt = a + b;
+  if (!tNow) { const e = $('#eTime'); e.textContent = ''; tNow = document.createElement('b'); tAll = document.createTextNode(''); e.append(tNow, tAll); }
+  tNow.textContent = a; tAll.data = ' / ' + b;
+}
 
 // ---------- herramientas ----------
 function rootTools() {
@@ -47,8 +52,8 @@ function mainTools(c) {
   const v = c.kind === 'video', L = S.project.main, i = L.indexOf(c);
   return [T('split', 'Dividir', split), v && T('speed', 'Velocidad', P.speedPanel), v && T('vol', 'Volumen', P.volumePanel), !v && T('clock', 'Duración', P.durationPanel),
     !v && T('zoom', 'Zoom lento', P.kbPanel), T('anim', 'Animación', P.animPanel), T('filter', 'Filtros', P.filterPanel), T('adj', 'Ajustes', P.adjustPanel),
-    i < L.length - 1 && T('trans', 'Transición', () => P.transitionPanel(i)), T('crop', 'Encuadre', P.transformPanel), v && T('freeze', 'Congelar', freeze),
-    v && T('extract', 'Extraer audio', () => P.extractAudio(c)), T('dup', 'Duplicar', duplicate), i > 0 && T('left', 'Mover', () => moveMain(-1)),
+    i < L.length - 1 && T('trans', 'Transición', () => P.transitionPanel(findSel().i)), T('crop', 'Encuadre', P.transformPanel), v && T('freeze', 'Congelar', freeze),
+    v && T('extract', 'Extraer audio', () => P.extractAudio(findSel().item)), T('dup', 'Duplicar', duplicate), i > 0 && T('left', 'Mover', () => moveMain(-1)),
     i < L.length - 1 && T('right', 'Mover', () => moveMain(1)), T('trash', 'Eliminar', remove, 'danger')].filter(Boolean);
 }
 function ovlTools(o) {
@@ -57,15 +62,16 @@ function ovlTools(o) {
   if (o.type === 'media') { const v = o.kind === 'video'; return [T('split', 'Dividir', split), v && T('speed', 'Velocidad', P.speedPanel), v && T('vol', 'Volumen', P.volumePanel), T('anim', 'Animación', P.animPanel), T('filter', 'Filtros', P.filterPanel), T('adj', 'Ajustes', P.adjustPanel), T('crop', 'Encuadre', P.transformPanel), T('layer', 'Opacidad', P.opacityPanel), T('dup', 'Duplicar', duplicate), ...order, T('trash', 'Eliminar', remove, 'danger')].filter(Boolean); }
   return [T('anim', 'Animación', P.animPanel), T('crop', 'Posición', P.transformPanel), T('layer', 'Opacidad', P.opacityPanel), T('dup', 'Duplicar', duplicate), ...order, T('trash', 'Eliminar', remove, 'danger')];
 }
-function audTools(a) {
-  const m = S.media.get(a.mid);
-  return [T('split', 'Dividir', split), T('vol', 'Volumen', P.volumePanel), T('music', 'Fragmento', () => m && openFragment(m, { editId: a.id })), T('speed', 'Velocidad', P.speedPanel),
+function audTools() {
+  return [T('split', 'Dividir', split), T('vol', 'Volumen', P.volumePanel), T('music', 'Fragmento', () => { const m = S.media.get(findSel().item.mid); if (m) openFragment(m, { editId: findSel().item.id }); }), T('speed', 'Velocidad', P.speedPanel),
     T('scissors', 'Ajustar al vídeo', P.fitAudioToVideo), T('dup', 'Duplicar', duplicate), T('trash', 'Eliminar', remove, 'danger')];
 }
-let lastSelId = undefined;
+let lastSelId = undefined, toolSig = '';
 export function renderTools() {
-  const bar = $('#tools'); if (!S.project) return; const sl = bar.scrollLeft, same = lastSelId === (S.sel && S.sel.id); lastSelId = S.sel && S.sel.id; bar.innerHTML = '';
-  const s = findSel(); const list = !s ? rootTools() : s.k === 'main' ? mainTools(s.item) : s.k === 'ovl' ? ovlTools(s.item) : audTools(s.item);
+  const bar = $('#tools'); if (!S.project) return;
+  const f = findSel(), sig = !f ? 'root' : [f.item.id, f.k, f.i, f.list.length].join(); if (sig === toolSig) return; toolSig = sig; // la barra solo se rehace si cambian sus botones
+  const sl = bar.scrollLeft, same = lastSelId === (S.sel && S.sel.id); lastSelId = S.sel && S.sel.id; bar.innerHTML = '';
+  const s = f; const list = !s ? rootTools() : s.k === 'main' ? mainTools(s.item) : s.k === 'ovl' ? ovlTools(s.item) : audTools(s.item);
   if (s) bar.append(h('button', { class: 'tool back', 'aria-label': 'Volver', onclick: () => select(null) }, icon('back')));
   for (const t of list) bar.append(h('button', { class: 'tool' + (t.cls ? ' ' + t.cls : ''), onclick: () => { pause(); t.fn(); } }, icon(t.ic), h('span', {}, t.label)));
   if (same) bar.scrollLeft = sl;
@@ -81,7 +87,7 @@ function pickMedia(multiple = true) {
 }
 function infoLine(r) { return r.kind === 'video' ? `${r.w}×${r.h}${r.fps ? ' · ' + Math.round(r.fps) + ' fps' : ''}${r.bitrate ? ' · ' + Math.round(r.bitrate / 1e6) + ' Mbps' : ''}${r.hdr ? ' · HDR' : ''}` : `${r.w}×${r.h}`; }
 export async function addMain() {
-  pause(); const files = await pickMedia(true); if (!files.length) return;
+  pause(); loadMB(); const files = await pickMedia(true); if (!files.length) return;
   busy('Importando…'); const recs = await importFiles(files); busy(null);
   const vis = recs.filter((r) => r.kind !== 'audio'); if (!recs.length) return;
   touch(); const p = S.project, wasEmpty = !p.main.length;
