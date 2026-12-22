@@ -1,22 +1,23 @@
 // Barra de herramientas contextual, acciones de edición, gestos sobre la vista previa y cabecera.
-import { S, bus, $, h, icon, touch, changed, select, findSel, layoutMain, activeMain, projDur, mainEnd, ovDur, clamp, toast, promptDlg, mkClip, mkOverlayMedia, mkAudio, uid, undo, redo, fmt, nearestRatio, busy } from './core.js';
-import { openSheet, closeSheet, sheetOpen } from './kit.js';
+import { S, bus, $, h, icon, touch, changed, select, findSel, layoutMain, activeMain, projDur, mainEnd, ovDur, clamp, toast, promptDlg, mkClip, mkOverlayMedia, mkAudio, uid, undo, redo, fmt, nearestRatio, busy, unlockAudio } from './core.js';
+import { closeSheet, sheetOpen, pickFiles } from './kit.js';
 import * as P from './panels.js';
 import { boxOf, inBox } from './render.js';
 import { PV, viewT, pause, toggle, seek, requestDraw, previewSource } from './player.js';
 import { TL, fitZoom, zoomBy } from './timeline.js';
 import { importFiles, grabFrame, loadMB } from './media.js';
-import { openMusic, openFragment, pickAudioFile } from './music.js';
+import { openMusic } from './music.js';
+import { openFragment } from './fragment.js';
 import { openExport } from './export.js';
 
 export const UI = { onBack: null };
-const T = (ic, label, fn, cls) => ({ ic, label, fn, cls });
+const T = (ic, label, fn) => ({ ic, label, fn });
 
 export function initUI() {
   $('#bPlay').onclick = () => toggle();
   $('#bUndo').onclick = () => { pause(); undo(); };
   $('#bRedo').onclick = () => { pause(); redo(); };
-  $('#eExport').onclick = $('#eRes').onclick = () => S.project && openExport();
+  $('#eExport').onclick = () => S.project && openExport(); $('#eAdd').onclick = () => addMain();
   $('#eBack').onclick = () => UI.onBack && UI.onBack();
   $('#eName').onclick = async () => { if (!S.project) return; const n = await promptDlg('Nombre del proyecto', S.project.name); if (n && S.project) { touch(); S.project.name = n; changed(); } };
   $('#scrim').onclick = () => closeSheet();
@@ -33,6 +34,7 @@ export function initUI() {
 export function updateHeader() {
   if (!S.project) return; const n = $('#eName'); if (n.textContent !== S.project.name) n.textContent = S.project.name;
   $('#bUndo').disabled = !S.hist.length; $('#bRedo').disabled = !S.fut.length;
+  $('#eAdd').style.display = S.project.main.length || S.project.ovl.length ? '' : 'inline-flex'; // proyecto en blanco: el siguiente paso, en el centro
 }
 let tNow = null, tAll = null, tTxt = '';
 function updateTime() {
@@ -42,38 +44,42 @@ function updateTime() {
 }
 
 // ---------- herramientas ----------
+// Pocas y en orden de uso. «Volver» y «Eliminar» se quedan siempre a la vista en los extremos; el resto se desliza
 function rootTools() {
-  return [T('plus', 'Añadir', addMain), T('music', 'Música', () => openMusic()), T('audio', 'Audio', audioMenu), T('text', 'Texto', P.addText),
-    T('sticker', 'Stickers', P.stickerPanel), T('layer', 'Superponer', addOverlay), T('filter', 'Filtros', () => withMain(P.filterPanel)),
-    T('adj', 'Ajustes', () => withMain(P.adjustPanel)), T('ratio', 'Formato', P.ratioPanel), T('canvas', 'Lienzo', P.bgPanel)];
+  return [T('plus', 'Añadir', addMain), T('music', 'Música', () => openMusic()), T('text', 'Texto', P.addText), T('filter', 'Filtros', () => withMain(P.filterPanel)),
+    T('layer', 'Superponer', addOverlay), T('sticker', 'Stickers', P.stickerPanel), T('canvas', 'Lienzo', () => P.canvasPanel()), T('mic', 'Voz', P.voicePanel)];
 }
+const cutTool = (it) => T('cut', it.orig ? 'Recuperar fondo' : 'Quitar fondo', () => removeBg(findSel().item));
 function mainTools(c) {
-  const v = c.kind === 'video', L = S.project.main, i = L.indexOf(c);
-  return [T('split', 'Dividir', split), v && T('speed', 'Velocidad', P.speedPanel), v && T('vol', 'Volumen', P.volumePanel), !v && T('clock', 'Duración', P.durationPanel),
-    !v && T('zoom', 'Zoom lento', P.kbPanel), T('anim', 'Animación', P.animPanel), T('filter', 'Filtros', P.filterPanel), T('adj', 'Ajustes', P.adjustPanel),
-    i < L.length - 1 && T('trans', 'Transición', () => P.transitionPanel(findSel().i)), T('crop', 'Encuadre', P.transformPanel), v && T('freeze', 'Congelar', freeze),
-    v && T('extract', 'Extraer audio', () => P.extractAudio(findSel().item)), T('dup', 'Duplicar', duplicate), i > 0 && T('left', 'Mover', () => moveMain(-1)),
-    i < L.length - 1 && T('right', 'Mover', () => moveMain(1)), T('trash', 'Eliminar', remove, 'danger')].filter(Boolean);
+  const v = c.kind === 'video';
+  return [T('split', 'Dividir', split), ...(v ? [T('speed', 'Velocidad', P.speedPanel), T('vol', 'Volumen', P.volumePanel)] : [T('clock', 'Duración', P.durationPanel), cutTool(c)]),
+    T('filter', 'Filtros', () => P.filterPanel()), T('anim', 'Animación', () => P.animPanel()), T('crop', 'Encuadre', P.transformPanel), T('dup', 'Duplicar', duplicate),
+    ...(v ? [T('freeze', 'Congelar', freeze), T('extract', 'Extraer audio', () => P.extractAudio(findSel().item))] : [])];
 }
 function ovlTools(o) {
-  const order = [T('up', 'Al frente', () => zorder(1)), T('dn', 'Atrás', () => zorder(-1))];
-  if (o.type === 'text') return [T('edit', 'Editar', () => P.textPanel()), T('anim', 'Animación', P.animPanel), T('crop', 'Posición', P.transformPanel), T('split', 'Dividir', split), T('dup', 'Duplicar', duplicate), ...order, T('trash', 'Eliminar', remove, 'danger')];
-  if (o.type === 'media') { const v = o.kind === 'video'; return [T('split', 'Dividir', split), v && T('speed', 'Velocidad', P.speedPanel), v && T('vol', 'Volumen', P.volumePanel), T('anim', 'Animación', P.animPanel), T('filter', 'Filtros', P.filterPanel), T('adj', 'Ajustes', P.adjustPanel), T('crop', 'Encuadre', P.transformPanel), T('layer', 'Opacidad', P.opacityPanel), T('dup', 'Duplicar', duplicate), ...order, T('trash', 'Eliminar', remove, 'danger')].filter(Boolean); }
-  return [T('anim', 'Animación', P.animPanel), T('crop', 'Posición', P.transformPanel), T('layer', 'Opacidad', P.opacityPanel), T('dup', 'Duplicar', duplicate), ...order, T('trash', 'Eliminar', remove, 'danger')];
+  if (o.type === 'text') return [T('edit', 'Editar', () => P.textPanel()), T('crop', 'Posición', P.transformPanel), T('split', 'Dividir', split), T('dup', 'Duplicar', duplicate)];
+  const anim = T('anim', 'Animación', () => P.animPanel()), v = o.kind === 'video';
+  if (o.type !== 'media') return [anim, T('crop', 'Posición', P.transformPanel), T('dup', 'Duplicar', duplicate)];
+  return [T('split', 'Dividir', split), ...(v ? [T('speed', 'Velocidad', P.speedPanel), T('vol', 'Volumen', P.volumePanel)] : [cutTool(o)]), T('filter', 'Filtros', () => P.filterPanel()), anim, T('crop', 'Encuadre', P.transformPanel), T('dup', 'Duplicar', duplicate)];
 }
 function audTools() {
-  return [T('split', 'Dividir', split), T('vol', 'Volumen', P.volumePanel), T('music', 'Fragmento', () => { const m = S.media.get(findSel().item.mid); if (m) openFragment(m, { editId: findSel().item.id }); }), T('speed', 'Velocidad', P.speedPanel),
-    T('scissors', 'Ajustar al vídeo', P.fitAudioToVideo), T('dup', 'Duplicar', duplicate), T('trash', 'Eliminar', remove, 'danger')];
+  return [T('music', 'Fragmento', () => { unlockAudio(); const m = S.media.get(findSel().item.mid); if (m) openFragment(m, { editId: findSel().item.id }); }), T('vol', 'Volumen', P.volumePanel), T('speed', 'Velocidad', P.speedPanel),
+    T('scissors', 'Ajustar al vídeo', P.fitAudioToVideo), T('split', 'Dividir', split), T('dup', 'Duplicar', duplicate)];
 }
 let lastSelId = undefined, toolSig = '';
 export function renderTools() {
   const bar = $('#tools'); if (!S.project) return;
-  const f = findSel(), sig = !f ? 'root' : [f.item.id, f.k, f.i, f.list.length].join(); if (sig === toolSig) return; toolSig = sig; // la barra solo se rehace si cambian sus botones
-  const sl = bar.scrollLeft, same = lastSelId === (S.sel && S.sel.id); lastSelId = S.sel && S.sel.id; bar.innerHTML = '';
-  const s = f; const list = !s ? rootTools() : s.k === 'main' ? mainTools(s.item) : s.k === 'ovl' ? ovlTools(s.item) : audTools(s.item);
-  if (s) bar.append(h('button', { class: 'tool back', 'aria-label': 'Volver', onclick: () => select(null) }, icon('back')));
-  for (const t of list) bar.append(h('button', { class: 'tool' + (t.cls ? ' ' + t.cls : ''), onclick: () => { if (!S.project) return; pause(); t.fn(); } }, icon(t.ic), h('span', {}, t.label)));
-  if (same) bar.scrollLeft = sl;
+  const f = findSel(), sig = !f ? 'root' : [f.item.id, f.k, f.item.orig].join(); if (sig === toolSig) return; toolSig = sig; // la barra solo se rehace si cambian sus botones
+  const sl = bar.scrollLeft, same = lastSelId === (S.sel && S.sel.id); lastSelId = S.sel && S.sel.id;
+  const list = !f ? rootTools() : f.k === 'main' ? mainTools(f.item) : f.k === 'ovl' ? ovlTools(f.item) : audTools();
+  const make = (t, cls = '') => h('button', { class: 'tool' + cls, onclick: () => { if (!S.project) return; pause(); t.fn(); } }, icon(t.ic), h('span', {}, t.label));
+  const all = list.map((t) => make(t)); if (f) { all.unshift(h('button', { class: 'tool pin back', 'aria-label': 'Volver', onclick: () => select(null) }, icon('back'))); all.push(make(T('trash', 'Eliminar', remove), ' pin del')); }
+  bar.replaceChildren(...all); bar.scrollLeft = same ? sl : 0;
+}
+// el recortador (y su red neuronal) solo se cargan la primera vez que se usan
+async function removeBg(it) {
+  const main = findSel()?.k === 'main', { toggleCut } = await import('./cut.js'); if (!(await toggleCut(it))) return;
+  if (main && S.sel?.id === it.id && !sheetOpen()) P.canvasPanel('bg'); // sin fondo propio, se elige qué se ve detrás
 }
 function withMain(fn) {
   const am = activeMain(S.t); if (!am) return toast('Añade un vídeo o foto primero');
@@ -81,9 +87,6 @@ function withMain(fn) {
 }
 
 // ---------- acciones ----------
-export function pickFiles(accept = 'video/*,image/*', multiple = true) {
-  return new Promise((res) => { const f = $('#fMedia'); f.value = ''; f.accept = accept; f.multiple = multiple; f.onchange = () => res([...f.files]); f.oncancel = () => res([]); f.click(); });
-}
 // importa y devuelve los archivos solo si, al terminar, sigues en el mismo proyecto
 async function bring(files) {
   const id = S.project.id; busy('Importando…'); let recs = []; try { recs = await importFiles(files); } finally { busy(null); }
@@ -110,16 +113,6 @@ async function addOverlay() {
   const [r] = await bring(files); if (!r || r.kind === 'audio') return;
   touch(); const o = mkOverlayMedia(r, 0), at = P.placeAt(ovDur(o)); o.start = at.start; if (at.dur < ovDur(o)) o.out = at.dur;
   S.project.ovl.push(o); changed(); select({ k: 'ovl', id: o.id });
-}
-function audioMenu() {
-  openSheet('Audio', (b) => {
-    const row = (ic, t, d, fn) => h('button', { class: 'it', style: { width: '100%', textAlign: 'left' }, onclick: () => { closeSheet(); fn(); } }, h('div', { class: 'art' }, icon(ic)), h('div', { class: 'tx' }, h('b', {}, t), h('span', {}, d)));
-    b.append(h('div', { class: 'list' },
-      row('music', 'Buscar música', 'Canciones populares y música sin copyright', () => openMusic()),
-      row('file', 'Importar de Archivos', 'MP3, M4A, WAV…', () => pickAudioFile()),
-      row('mic', 'Grabar voz en off', 'Se coloca en el cabezal', P.voicePanel),
-      row('extract', 'Extraer audio del clip', 'Separa el sonido del vídeo en su pista', () => { const am = activeMain(S.t); if (am && am.a.c.kind === 'video') P.extractAudio(am.a.c); else toast('Coloca el cabezal sobre un vídeo'); })));
-  });
 }
 function split() {
   let s = findSel(); if (!s) { const am = activeMain(S.t); if (am) select({ k: 'main', id: am.a.c.id }); s = findSel(); } if (!s) return; // sin nada elegido, el clip del cabezal
@@ -152,15 +145,6 @@ function duplicate() {
   s.list.splice(s.i + 1, 0, b); changed(); select({ k: s.k, id: b.id });
 }
 function remove() { const s = findSel(); if (!s) return; touch(); s.list.splice(s.i, 1); select(null); changed(); }
-function moveMain(d) {
-  const s = findSel(); if (!s || s.k !== 'main') return; const j = s.i + d; if (j < 0 || j >= s.list.length) return;
-  touch(); [s.list[s.i], s.list[j]] = [s.list[j], s.list[s.i]]; changed();
-  const e = layoutMain().find((x) => x.c.id === s.item.id); if (e) seek(e.start + 0.01);
-}
-function zorder(d) {
-  const s = findSel(); if (!s || s.k !== 'ovl') return; const j = clamp(s.i + d, 0, s.list.length - 1); if (j === s.i) return;
-  touch(); const [x] = s.list.splice(s.i, 1); s.list.splice(j, 0, x); changed();
-}
 async function freeze() {
   const s0 = findSel(); if (!s0 || s0.k !== 'main' || s0.item.kind !== 'video') return;
   const id = s0.item.id, e = layoutMain().find((x) => x.c.id === id), local = clamp(S.t - e.start, 0, e.d);
@@ -210,7 +194,7 @@ function initStageGestures() {
     let r = ((from + turn + 540) % 360) - 180; for (const s of [0, 90, -90, 180, -180, from]) if (Math.abs(r - s) < 5) r = s; return r;
   };
   st.addEventListener('pointerdown', (e) => {
-    if (!S.project || e.button) return; try { st.setPointerCapture(e.pointerId); } catch {} pts.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
+    if (!S.project || e.button || e.target.closest?.('button')) return; try { st.setPointerCapture(e.pointerId); } catch {} pts.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
     if (pts.size === 1) {
       const p = canvasPt(e.clientX, e.clientY), s = findSel(), b = boxFor(s);
       if (b && e.target.closest?.('#selbox')) { // una esquina: cambia el tamaño y gira desde el centro

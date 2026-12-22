@@ -1,9 +1,9 @@
 // Paneles de edición (hojas inferiores) para clips, textos, stickers, audio y proyecto.
-import { S, h, icon, touch, changed, findSel, select, layoutMain, mainEnd, ovDur, toast, fmtS, mkText, mkSticker, mkAudio, isBlank, RATIOS, audioMode, IN_CLAUDE } from './core.js';
-import { openSheet, closeSheet, sheetOpen, slider, grid, seg, colors, label, note, toggleRow } from './kit.js';
+import { S, h, icon, touch, changed, findSel, select, layoutMain, mainEnd, ovDur, toast, fmtS, mkText, mkSticker, mkAudio, isBlank, RATIOS, audioMode, IN_CLAUDE, busy, afterPaint } from './core.js';
+import { openSheet, closeSheet, sheetOpen, slider, strip, seg, colors, label, note, toggle, btn, btns, pickFiles } from './kit.js';
 import { FILTERS, ADJUST, TRANSITIONS, ANIMS, FONTS, effAdj, fontOf } from './render.js';
 import { grade } from './gl.js';
-import { importBlob, getAudioBuffer } from './media.js';
+import { importBlob, importFiles, getAudioBuffer } from './media.js';
 import { play, pause, seek } from './player.js';
 
 const cur = () => findSel()?.item;
@@ -19,107 +19,123 @@ function setSpeed(it, v) { // el audio cambia de duración para que suene el mis
 }
 export function speedPanel() {
   openSheet('Velocidad', (b) => {
-    const g = grid([0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4].map((v) => [v, String(v).replace('.', ',') + 'x']), cur()?.speed, guard((it, v) => { touch(); setSpeed(it, v); changed(); sl.refresh(); }));
-    const sl = slider('Velocidad', () => cur()?.speed || 1, guard(setSpeed), { min: 0.25, max: 4, step: 0.05, show: (v) => v.toFixed(2).replace('.', ',') + 'x', sync: (v) => g.paint(v) });
-    b.append(g, sl,
-      note('Al cambiar la velocidad el sonido cambia de tono, como en una cinta. Para cámara lenta suave, graba a 60 fps o más.'));
+    const g = strip([0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4].map((v) => [v, String(v).replace('.', ',') + 'x']), cur()?.speed, guard((it, v) => { touch(); setSpeed(it, v); changed(); sl.refresh(); }));
+    const sl = slider('Velocidad', () => cur()?.speed || 1, guard(setSpeed), { min: 0.25, max: 4, step: 0.05, show: (v) => v.toFixed(2).replace('.', ',') + 'x', sync: (v) => g.paint(v), named: false });
+    b.append(g, sl, note('El tono del sonido cambia con la velocidad, como en una cinta.'));
   });
 }
 export function volumePanel() {
-  openSheet('Volumen y fundidos', (b) => {
-    const it0 = cur(), isClip = it0 && it0.kind === 'video';
-    const mute = isClip && toggleRow('Silenciar clip', () => cur()?.mute, guard((it, v) => { it.mute = v; }));
-    b.append(slider('Volumen', () => cur()?.vol ?? 1, guard((it, v) => { it.vol = v; if (it.mute) { it.mute = false; mute?.refresh(); } }), { min: 0, max: 2, step: 0.01 }));
-    b.append(slider('Entrada', () => cur()?.fadeIn || 0, guard((it, v) => { it.fadeIn = v; }), { min: 0, max: 5, step: 0.1, show: fmtS }));
-    b.append(slider('Salida', () => cur()?.fadeOut || 0, guard((it, v) => { it.fadeOut = v; }), { min: 0, max: 5, step: 0.1, show: fmtS }));
-    if (mute) b.append(mute);
+  openSheet('Volumen', (b) => {
+    const it0 = cur(), mute = it0 && it0.kind === 'video' && toggle('Silenciar', () => cur()?.mute, guard((it, v) => { it.mute = v; }));
+    b.append(slider('Volumen', () => cur()?.vol ?? 1, guard((it, v) => { it.vol = v; if (it.mute) { it.mute = false; mute?.refresh(); } }), { min: 0, max: 2, step: 0.01 }),
+      slider('Entrada suave', () => cur()?.fadeIn || 0, guard((it, v) => { it.fadeIn = v; }), { min: 0, max: 5, step: 0.1, show: fmtS }),
+      slider('Salida suave', () => cur()?.fadeOut || 0, guard((it, v) => { it.fadeOut = v; }), { min: 0, max: 5, step: 0.1, show: fmtS }));
+    if (mute) b.append(btns(mute));
   });
 }
-export function animPanel() {
-  openSheet('Animación', (b) => {
-    const isText = cur()?.type === 'text'; let side = 'in'; const body = h('div');
-    const paint = () => {
-      body.innerHTML = ''; const key = side === 'in' ? 'anIn' : 'anOut';
-      body.append(grid(ANIMS.filter(([v]) => v !== 'type' || (isText && side === 'in')), cur()?.[key] || 'none', guard((it, v) => { touch(); it[key] = v; if (v !== 'none' && (it.anDur || 0) < 0.15) it.anDur = 0.5; changed(); })));
+// entrada, salida, unión con el clip siguiente y zoom lento, en un solo sitio
+export function animPanel(tab = 'in') {
+  const s = findSel(), it0 = s?.item; if (!it0) return; let paint = null;
+  const next = s.k === 'main' && s.i < s.list.length - 1, tabs = [['in', 'Entrada'], ['out', 'Salida'], next && ['tr', 'Transición'], it0.kind === 'image' && ['kb', 'Zoom lento']].filter(Boolean);
+  openSheet(seg(tabs, tab, (v) => { tab = v; paint(); }), (body) => {
+    paint = () => {
+      body.replaceChildren();
+      if (tab === 'tr') return transitionBody(body, it0.id);
+      if (tab === 'kb') return body.append(strip([[0, 'Ninguno'], [1, 'Acercar'], [2, 'Alejar']], cur()?.kb || 0, guard((it, v) => { touch(); it.kb = +v; changed(); })), note('La cámara se mueve despacio sobre la foto mientras dura.'));
+      const key = tab === 'in' ? 'anIn' : 'anOut';
+      body.append(strip(ANIMS.filter(([v]) => v !== 'type'), cur()?.[key] || 'none', guard((it, v) => { touch(); it[key] = v; if (v !== 'none' && (it.anDur || 0) < 0.15) it.anDur = 0.5; changed(); })),
+        slider('Duración', () => cur()?.anDur || 0.5, guard((it, v) => { it.anDur = v; }), { min: 0.15, max: 2, step: 0.05, show: fmtS }));
     };
-    b.append(seg([['in', 'Entrada'], ['out', 'Salida']], side, (v) => { side = v; paint(); }), body,
-      slider('Duración', () => cur()?.anDur || 0.5, guard((it, v) => { it.anDur = v; }), { min: 0.15, max: 2, step: 0.05, show: fmtS }));
     paint();
   });
 }
-function filterSwatches(it) {
-  const rec = S.media.get(it.mid), im = rec?.thumbImgs?.[0]?.img; const map = {};
-  if (!im || !im.naturalWidth) return map;
-  for (const f of FILTERS) { const c = grade(im, im.naturalWidth, im.naturalHeight, effAdj({ filter: f.id, fint: 1, adj: {} }), 160); if (c) try { map[f.id] = c.toDataURL('image/jpeg', 0.8); } catch {} }
-  return map;
-}
-export function filterPanel() {
-  openSheet('Filtros', (b) => {
-    const sw = filterSwatches(cur() || {});
-    const ints = slider('Intensidad', () => cur()?.fint ?? 1, guard((it, v) => { it.fint = v; }), { min: 0, max: 1, step: 0.01 });
-    b.append(grid(FILTERS.map((f) => [f.id, f.n]), cur()?.filter, guard((it, v) => { touch(); it.filter = v; it.fint = 1; ints.refresh(); changed(); }),
-      { render: ([v]) => h('div', { class: 'sw', style: { backgroundImage: sw[v] ? `url(${sw[v]})` : '' } }) }), ints,
-      h('button', { class: 'btn sm', onclick: guard((it) => { touch(); for (const c of S.project.main) { c.filter = it.filter; c.fint = it.fint; } changed(); toast('Filtro aplicado a todos los clips'); }) }, 'Aplicar a todo el vídeo'));
-  });
-}
-export function adjustPanel() {
-  openSheet('Ajustes', (b) => {
-    const rows = ADJUST.map(([k, n]) => {
-      const pos = ['fade', 'vig', 'shp'].includes(k);
-      return slider(n, () => (cur()?.adj || {})[k] || 0, guard((it, v) => { it.adj = { ...(it.adj || {}), [k]: v }; }), { min: pos ? 0 : -1, max: 1, step: 0.01, show: (v) => Math.round(v * 100) });
-    });
-    b.append(...rows, h('button', { class: 'btn sm', onclick: guard((it) => { touch(); it.adj = {}; changed(); rows.forEach((r) => r.refresh()); }) }, 'Restablecer'));
-  });
+function transitionBody(b, id) {
+  const get = () => S.project.main.find((x) => x.id === id);
+  b.append(strip(TRANSITIONS, get()?.tr.type, (v) => { const x = get(); if (!x) return; touch(); x.tr = { ...x.tr, type: v }; changed(); }),
+    slider('Duración', () => get()?.tr.dur || 0.5, (v) => { const x = get(); if (x) x.tr = { ...x.tr, dur: v }; }, { min: 0.2, max: 2, step: 0.05, show: fmtS }),
+    S.project.main.length > 2 ? btns(btn('Aplicar a todas', () => { const x = get(); if (!x) return; touch(); S.project.main.forEach((m, k) => { if (k < S.project.main.length - 1) m.tr = { ...x.tr }; }); changed(); toast('Aplicada a todas las uniones'); })) : '');
 }
 export function transitionPanel(i) {
-  const c = S.project.main[i]; if (!c) return;
-  select({ k: 'main', id: c.id });
-  openSheet('Transición', (b) => {
-    const get = () => S.project.main.find((x) => x.id === c.id);
-    b.append(grid(TRANSITIONS, get()?.tr.type, (v) => { const x = get(); if (!x) return; touch(); x.tr = { ...x.tr, type: v }; changed(); }),
-      slider('Duración', () => get()?.tr.dur || 0.5, (v) => { const x = get(); if (x) x.tr = { ...x.tr, dur: v }; }, { min: 0.2, max: 2, step: 0.05, show: fmtS }),
-      h('button', { class: 'btn sm', onclick: () => { const x = get(); if (!x) return; touch(); S.project.main.forEach((m, k) => { if (k < S.project.main.length - 1) m.tr = { ...x.tr }; }); changed(); toast('Aplicada a todas las uniones'); } }, 'Aplicar a todas'));
+  const c = S.project.main[i]; if (!c) return; select({ k: 'main', id: c.id });
+  openSheet('Transición', (b) => transitionBody(b, c.id));
+}
+// las muestras se pintan después de abrir el panel y de una en una: el panel aparece al instante
+function swatch(it) {
+  const rec = S.media.get(it.mid), im = rec?.thumbImgs?.[0]?.img, todo = [];
+  const paint = ([v]) => { const c = h('canvas', { class: 'sw', width: 128, height: 128 }); todo.push([c, v]); return c; };
+  const put = (c, src, w, hh) => { const s = Math.max(128 / w, 128 / hh), x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 64 - (w * s) / 2, 64 - (hh * s) / 2, w * s, hh * s); };
+  paint.run = () => afterPaint(() => { if (!im || !im.naturalWidth) return; const w = im.naturalWidth, hh = im.naturalHeight; for (const [c] of todo) put(c, im, w, hh);
+    const step = () => { const q = todo.shift(); if (!q || !q[0].isConnected) return; if (q[1] !== 'none') { const g = grade(im, w, hh, effAdj({ filter: q[1], fint: 1, adj: {} }), 160); if (g) { q[0].getContext('2d').clearRect(0, 0, 128, 128); put(q[0], g, g.width, g.height); } } setTimeout(step); }; setTimeout(step, 30); });
+  return paint;
+}
+export function filterPanel(tab = 'filter') {
+  let paint = null, adj = 'bri';
+  openSheet(seg([['filter', 'Filtros'], ['adj', 'Ajustes']], tab, (v) => { tab = v; paint(); }), (body) => {
+    paint = () => {
+      body.replaceChildren();
+      if (tab === 'filter') {
+        const sw = swatch(cur() || {}), ints = slider('Intensidad', () => cur()?.fint ?? 1, guard((it, v) => { it.fint = v; }), { min: 0, max: 1, step: 0.01 }), only = () => ints.classList.toggle('off', (cur()?.filter || 'none') === 'none');
+        body.append(strip(FILTERS.map((f) => [f.id, f.n]), cur()?.filter, guard((it, v) => { touch(); it.filter = v; it.fint = 1; ints.refresh(); only(); changed(); }), { render: sw, pic: true }), ints); only(); sw.run();
+      } else { // un solo deslizador: el del ajuste elegido
+        const val = (k) => (cur()?.adj || {})[k] || 0, num = (v) => { const n = Math.round(v * 100); return n > 0 ? '+' + n : String(n).replace('-', '−'); }, box = h('div'), tags = {};
+        const one = () => { const pos = ['fade', 'vig', 'shp'].includes(adj); box.replaceChildren(slider(ADJUST.find((a) => a[0] === adj)[1], () => val(adj), guard((it, v) => { it.adj = { ...(it.adj || {}), [adj]: v }; tags[adj].textContent = num(v); }), { min: pos ? 0 : -1, max: 1, step: 0.01, show: num, named: false, read: false })); };
+        body.append(strip(ADJUST, adj, (v) => { adj = v; one(); }, { render: ([k]) => (tags[k] = h('b', { style: { fontSize: '15px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, num(val(k)))) }), box); one();
+      }
+      const many = S.project.main.length > 1 && findSel()?.k === 'main';
+      body.append(btns(tab === 'adj' ? btn('Restablecer', guard((it) => { touch(); it.adj = {}; changed(); paint(); })) : '', many ? btn('Aplicar a todos los clips', guard((it) => { touch(); for (const c of S.project.main) { if (tab === 'filter') { c.filter = it.filter; c.fint = it.fint; } else c.adj = { ...it.adj }; } changed(); toast('Aplicado a todos los clips'); })) : ''));
+    };
+    paint();
   });
+}
+function zorder(d) {
+  const s = findSel(); if (!s || s.k !== 'ovl') return; const j = d > 0 ? s.list.length - 1 : 0; if (j === s.i) return;
+  touch(); const [x] = s.list.splice(s.i, 1); s.list.splice(j, 0, x); changed();
 }
 export function transformPanel() {
-  openSheet('Ajustar encuadre', (b) => {
-    const isMain = findSel()?.k === 'main';
-    const zs = slider('Zoom', () => cur()?.scale || 1, guard((it, v) => { it.scale = v; }), { min: 0.2, max: 4, step: 0.01 });
-    const rs = slider('Rotación', () => cur()?.rot || 0, guard((it, v) => { it.rot = v; }), { min: -180, max: 180, step: 1, show: (v) => Math.round(v) + '°' });
-    if (isMain || cur()?.type === 'media') b.append(seg([['contain', 'Encajar'], ['cover', 'Rellenar']], cur()?.fit, guard((it, v) => { touch(); it.fit = v; changed(); })));
-    b.append(zs, rs,
-      h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '6px' } },
-        h('button', { class: 'btn sm', onclick: guard((it) => { touch(); it.rot = (((it.rot || 0) + 90 + 180) % 360) - 180; changed(); rs.refresh(); }) }, icon('rot'), '90°'),
-        h('button', { class: 'btn sm', onclick: guard((it) => { touch(); it.flip = !it.flip; changed(); }) }, icon('flip'), 'Voltear'),
-        h('button', { class: 'btn sm', onclick: guard((it) => { touch(); Object.assign(it, { x: 0, y: 0, scale: it.type === 'media' ? 0.55 : 1, rot: 0, flip: false }); changed(); zs.refresh(); rs.refresh(); }) }, 'Restablecer')),
-      note('También puedes arrastrar con un dedo y pellizcar o girar con dos sobre la vista previa.'));
+  openSheet(findSel()?.k === 'main' || cur()?.type === 'media' ? 'Encuadre' : 'Posición', (b) => {
+    const main = findSel()?.k === 'main', layers = S.project.ovl.length > 1 && !main;
+    const zs = slider('Tamaño', () => cur()?.scale || 1, guard((it, v) => { it.scale = v; }), { min: 0.2, max: 4, step: 0.01 });
+    const rs = slider('Giro', () => cur()?.rot || 0, guard((it, v) => { it.rot = v; }), { min: -180, max: 180, step: 1, show: (v) => Math.round(v) + '°' });
+    if (main || cur()?.type === 'media') b.append(seg([['contain', 'Encajar'], ['cover', 'Rellenar']], cur()?.fit, guard((it, v) => { touch(); it.fit = v; changed(); })));
+    b.append(zs, rs); if (!main) b.append(slider('Opacidad', () => cur()?.op ?? 1, guard((it, v) => { it.op = v; }), { min: 0, max: 1, step: 0.01 }));
+    b.append(btns(btn('90°', guard((it) => { touch(); it.rot = (((it.rot || 0) + 90 + 180) % 360) - 180; changed(); rs.refresh(); }), 'sm', icon('rot')),
+      btn('Voltear', guard((it) => { touch(); it.flip = !it.flip; changed(); }), 'sm', icon('flip')),
+      layers ? btn('Delante', () => zorder(1), 'sm', icon('up')) : '', layers ? btn('Detrás', () => zorder(-1), 'sm', icon('dn')) : '',
+      btn('Restablecer', guard((it) => { touch(); Object.assign(it, { x: 0, y: 0, scale: it.type === 'media' ? 0.55 : 1, rot: 0, flip: false, op: 1 }); changed(); transformPanel(); }))));
   });
 }
-export function opacityPanel() { openSheet('Opacidad', (b) => b.append(slider('Opacidad', () => cur()?.op ?? 1, guard((it, v) => { it.op = v; }), { min: 0, max: 1, step: 0.01 }))); }
 export function durationPanel() {
-  openSheet('Duración de la foto', (b) => {
-    const g = grid([2, 3, 5, 8, 10, 15, 30].map((v) => [v, v + ' s']), cur()?.out, guard((it, v) => { touch(); it.out = v; changed(); sl.refresh(); }));
-    const sl = slider('Duración', () => cur()?.out || 3, guard((it, v) => { it.out = v; }), { min: 0.5, max: 30, step: 0.1, show: fmtS, sync: (v) => g.paint(v) });
-    b.append(g, sl,
-      h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-        h('button', { class: 'btn sm', onclick: guard((it) => { const end = Math.max(0, ...S.project.aud.map((a) => a.start + a.dur)); if (!end) return toast('Primero añade música'); touch(); it.out = Math.max(0.5, it.out + (end - mainEnd())); changed(); sl.refresh(); g.paint(it.out); }) }, 'Igualar a la música'),
-        h('button', { class: 'btn sm', onclick: guard((it) => { touch(); for (const c of S.project.main) if (c.kind === 'image') c.out = it.out; changed(); toast('Duración aplicada a todas las fotos'); }) }, 'Aplicar a todas las fotos')));
+  openSheet('Duración', (b) => {
+    const g = strip([2, 3, 5, 8, 10, 15, 30].map((v) => [v, v + ' s']), cur()?.out, guard((it, v) => { touch(); it.out = v; changed(); sl.refresh(); }));
+    const sl = slider('Duración', () => cur()?.out || 3, guard((it, v) => { it.out = v; }), { min: 0.5, max: 30, step: 0.1, show: fmtS, sync: (v) => g.paint(v), named: false });
+    b.append(g, sl, btns(S.project.aud.length ? btn('Igualar a la música', guard((it) => { const end = Math.max(0, ...S.project.aud.map((a) => a.start + a.dur)); touch(); it.out = Math.max(0.5, it.out + (end - mainEnd())); changed(); sl.refresh(); g.paint(it.out); })) : '',
+      S.project.main.filter((c) => c.kind === 'image').length > 1 ? btn('Aplicar a todas las fotos', guard((it) => { touch(); for (const c of S.project.main) if (c.kind === 'image') c.out = it.out; changed(); toast('Duración aplicada a todas las fotos'); })) : ''));
   });
 }
-export function kbPanel() {
-  openSheet('Zoom lento', (b) => b.append(seg([[0, 'Ninguno'], [1, 'Acercar'], [2, 'Alejar']], cur()?.kb || 0, guard((it, v) => { touch(); it.kb = +v; changed(); })),
-    note('Movimiento suave de cámara sobre la foto (efecto Ken Burns), ideal para fotos con música.')));
-}
-export function ratioPanel() {
-  const L = [['9:16', 'Reels · TikTok'], ['4:5', 'Instagram'], ['1:1', 'Cuadrado'], ['3:4', '3:4'], ['16:9', 'YouTube'], ['4:3', '4:3'], ['21:9', 'Cine']];
-  openSheet('Formato', (b) => b.append(grid(L, S.project.ratio, (v) => { touch(); S.project.ratio = v; changed(); },
-    { render: ([v]) => { const [a, c] = RATIOS[v], s = 30 / Math.max(a, c); return h('div', { style: { width: a * s + 'px', height: c * s + 'px', border: '2px solid currentColor', borderRadius: '4px' } }); } })));
-}
-export function bgPanel() {
-  openSheet('Lienzo', (b) => {
-    const m = seg([['color', 'Color'], ['blur', 'Desenfoque']], S.project.bg.mode, (v) => { touch(); S.project.bg.mode = v; changed(); });
-    b.append(m, label('Color de fondo'), colors(S.project.bg.color, (c) => { touch('fondo'); S.project.bg = { mode: 'color', color: c }; m.paint('color'); changed(); }),
-      note('El lienzo rellena el espacio libre cuando el vídeo o la foto no ocupan todo el formato.'));
+// formato del vídeo y lo que se ve detrás cuando la imagen no lo llena (o se le ha quitado el fondo)
+export function canvasPanel(tab = 'ratio') {
+  const L = [['9:16', 'Reels, TikTok'], ['4:5', 'Instagram'], ['1:1', 'Cuadrado'], ['3:4', '3:4'], ['16:9', 'YouTube'], ['4:3', '4:3'], ['21:9', 'Cine']];
+  let paint = null;
+  openSheet(seg([['ratio', 'Formato'], ['bg', 'Fondo']], tab, (v) => { tab = v; paint(); }), (body) => {
+    const setBg = (o) => { S.project.bg = { ...S.project.bg, ...o }; changed(); };
+    const photo = async () => {
+      const id = S.project.id, [f] = await pickFiles('image/*', false); if (!f || S.project?.id !== id) return; busy('Importando…');
+      try { const [r] = await importFiles([f]); if (r?.kind === 'image' && S.project?.id === id) { touch(); setBg({ mode: 'image', mid: r.id }); paintBg(); } } finally { busy(null); }
+    };
+    const under = h('div'), paintBg = () => {
+      const bg = S.project.bg, r = bg.mid && S.media.get(bg.mid); under.replaceChildren();
+      if (bg.mode === 'color') under.append(colors(bg.color, (c) => { touch('fondo'); setBg({ color: c }); }));
+      else if (bg.mode === 'blur') under.append(note('Detrás se ve la propia imagen, ampliada y desenfocada.'));
+      else under.append(btns(btn(r ? 'Cambiar foto' : 'Elegir foto', photo, r ? 'sm' : 'sm main', icon('photo'))), r ? '' : note('Elige la foto que se verá detrás.'));
+      m.paint(bg.mode);
+    };
+    const m = seg([['color', 'Color'], ['blur', 'Desenfoque'], ['image', 'Foto']], S.project.bg.mode, (v) => { touch(); setBg({ mode: v }); paintBg(); if (v === 'image' && !S.project.bg.mid) photo(); });
+    paint = () => {
+      body.replaceChildren(); if (tab === 'bg') { body.append(m, under); return paintBg(); }
+      body.append(strip(L, S.project.ratio, (v) => { touch(); S.project.ratio = v; changed(); },
+        { render: ([v]) => { const [a, c] = RATIOS[v], s = 30 / Math.max(a, c); return h('div', { style: { height: '32px', display: 'flex', alignItems: 'center' } }, h('div', { style: { width: a * s + 'px', height: c * s + 'px', border: '2px solid currentColor', borderRadius: '5px' } })); } }));
+    };
+    paint();
   });
 }
 
@@ -147,11 +163,10 @@ function dropBlank(id) {
 export function textPanel(isNew = false) {
   let tab = 'text'; const id = cur()?.id;
   setTimeout(() => (editing = id));
-  openSheet('Texto', (b) => {
-    const tabs = seg([['text', 'Texto'], ['font', 'Fuente'], ['style', 'Estilo'], ['anim', 'Animación']], tab, (v) => { tab = v; paint(); });
-    const body = h('div'); b.append(tabs, body);
-    const paint = () => {
-      body.innerHTML = ''; const o = cur(); if (!o) return closeSheet();
+  let paint = null;
+  openSheet(seg([['text', 'Texto'], ['font', 'Fuente'], ['style', 'Estilo'], ['anim', 'Animación']], tab, (v) => { tab = v; paint(); }), (body) => {
+    paint = () => {
+      body.replaceChildren(); const o = cur(); if (!o) return closeSheet();
       if (tab === 'text') {
         const ta = h('textarea', { class: 'ta', placeholder: 'Escribe tu texto', maxlength: 400 }); ta.value = o.ph ? '' : o.text;
         ta.addEventListener('input', guard((it) => { if (!it.ph) touch('texto'); it.text = ta.value; delete it.ph; changed(); }));
@@ -160,23 +175,23 @@ export function textPanel(isNew = false) {
         if (isNew) setTimeout(() => ta.focus(), 250);
         isNew = false;
       } else if (tab === 'font') {
-        body.append(grid(FONTS.map((f) => [f.id, f.n]), o.font, guard((it, v) => { touch(); it.font = v; const f = fontOf(v); if (!f.w.includes(it.weight)) it.weight = f.w[f.w.length - 1]; changed(); }),
+        body.append(strip(FONTS.map((f) => [f.id, f.n]), o.font, guard((it, v) => { touch(); it.font = v; const f = fontOf(v); if (!f.w.includes(it.weight)) it.weight = f.w[f.w.length - 1]; changed(); }),
           { render: ([v]) => h('div', { style: { font: `${fontOf(v).w.slice(-1)[0]} 20px ${fontOf(v).css}`, lineHeight: '1' } }, 'Aa') }),
-          h('div', {}, toggleRow('MAYÚSCULAS', () => cur()?.upper, guard((it, v) => { it.upper = v; })), toggleRow('Cursiva', () => cur()?.italic, guard((it, v) => { it.italic = v; }))),
+          btns(toggle('Mayúsculas', () => cur()?.upper, guard((it, v) => { it.upper = v; })), toggle('Cursiva', () => cur()?.italic, guard((it, v) => { it.italic = v; }))),
           slider('Espaciado', () => cur()?.spacing || 0, guard((it, v) => { it.spacing = v; }), { min: -0.05, max: 0.4, step: 0.005, show: (v) => Math.round(v * 100) }));
       } else if (tab === 'style') {
-        body.append(grid(TSTYLES.map(([v, n]) => [v, n]), null, guard((it, v) => { touch(); Object.assign(it, TSTYLES.find((s) => s[0] === v)[2]); changed(); paint(); }),
+        body.append(strip(TSTYLES.map(([v, n]) => [v, n]), null, guard((it, v) => { touch(); Object.assign(it, TSTYLES.find((s) => s[0] === v)[2]); changed(); paint(); }),
           { render: ([v]) => { const s = TSTYLES.find((x) => x[0] === v)[2]; return h('div', { style: { font: '800 18px -apple-system,sans-serif', color: s.color, background: s.bgMode !== 'none' ? s.bgColor : 'transparent', padding: '2px 6px', borderRadius: '5px', WebkitTextStroke: s.stroke ? `1px ${s.strokeColor}` : '', textShadow: s.glow ? `0 0 8px ${s.color}` : '' } }, 'Aa'); } }),
           label('Color del texto'), colors(o.color, guard((it, c) => { touch('color'); it.color = c; changed(); })),
           slider('Contorno', () => cur()?.stroke || 0, guard((it, v) => { it.stroke = v; }), { min: 0, max: 2, step: 0.05, show: (v) => Math.round(v * 50) }),
           label('Color del contorno'), colors(o.strokeColor, guard((it, c) => { touch('contorno'); it.strokeColor = c; if (!it.stroke) it.stroke = 0.8; changed(); })),
           label('Fondo'), seg([['none', 'Sin fondo'], ['line', 'Por línea'], ['block', 'Bloque']], o.bgMode, guard((it, v) => { touch(); it.bgMode = v; changed(); })),
           colors(o.bgColor, guard((it, c) => { touch('caja'); it.bgColor = c; if (it.bgMode === 'none') it.bgMode = 'line'; changed(); })),
-          h('div', {}, toggleRow('Sombra', () => cur()?.shadow, guard((it, v) => { it.shadow = v; })), toggleRow('Brillo neón', () => cur()?.glow, guard((it, v) => { it.glow = v; }))),
+          btns(toggle('Sombra', () => cur()?.shadow, guard((it, v) => { it.shadow = v; })), toggle('Brillo neón', () => cur()?.glow, guard((it, v) => { it.glow = v; }))),
           slider('Opacidad', () => cur()?.op ?? 1, guard((it, v) => { it.op = v; }), { min: 0.1, max: 1, step: 0.01 }));
       } else {
         const sideBody = h('div'); let side = 'in';
-        const p2 = () => { sideBody.innerHTML = ''; const key = side === 'in' ? 'anIn' : 'anOut'; sideBody.append(grid(ANIMS.filter(([v]) => side === 'in' || v !== 'type'), cur()?.[key] || 'none', guard((it, v) => { touch(); it[key] = v; changed(); }))); };
+        const p2 = () => { sideBody.replaceChildren(); const key = side === 'in' ? 'anIn' : 'anOut'; sideBody.append(strip(ANIMS.filter(([v]) => side === 'in' || v !== 'type'), cur()?.[key] || 'none', guard((it, v) => { touch(); it[key] = v; changed(); }))); };
         body.append(seg([['in', 'Entrada'], ['out', 'Salida']], side, (v) => { side = v; p2(); }), sideBody,
           slider('Duración', () => cur()?.anDur || 0.4, guard((it, v) => { it.anDur = v; }), { min: 0.15, max: 3, step: 0.05, show: fmtS }));
         p2();
@@ -191,8 +206,8 @@ const EMOJIS = '❤️ 😍 😂 🔥 ✨ 🎉 🥳 😎 🙌 👏 💯 ⭐️ �
 export function stickerPanel() {
   openSheet('Stickers', (b) => {
     const g = h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(52px,1fr))', gap: '6px' } });
-    for (const e of EMOJIS) g.append(h('button', { style: { fontSize: '32px', height: '54px', borderRadius: '12px', background: 'var(--s2)' }, 'aria-label': 'Añadir ' + e, onclick: () => { touch(); const o = Object.assign(mkSticker(S.t, e), placeAt(3)); S.project.ovl.push(o); changed(); select({ k: 'ovl', id: o.id }); closeSheet(); } }, e));
-    b.append(g, note('Después de añadirlo, arrástralo y pellízcalo en la vista previa.'));
+    for (const e of EMOJIS) g.append(h('button', { style: { fontSize: '32px', height: '54px' }, 'aria-label': 'Añadir ' + e, onclick: () => { touch(); const o = Object.assign(mkSticker(S.t, e), placeAt(3)); S.project.ovl.push(o); changed(); select({ k: 'ovl', id: o.id }); closeSheet(); } }, e));
+    b.append(g);
   });
 }
 
@@ -203,9 +218,9 @@ export function voicePanel() {
   const pid = S.project.id, startAt = S.t < mainEnd() - 0.2 ? S.t : 0; let rec = null, chunks = [], stream = null, timer = 0, asking = false, closed = false;
   const free = () => { stream?.getTracks().forEach((t) => t.stop()); stream = null; audioMode('playback'); }; // el iPhone vuelve a sonar por el altavoz normal
   openSheet('Voz en off', (b) => {
-    const time = h('div', { style: { fontSize: '30px', fontWeight: '800', textAlign: 'center', margin: '8px 0', fontVariantNumeric: 'tabular-nums' } }, '0:00');
+    const time = h('div', { style: { fontSize: '30px', fontWeight: '700', textAlign: 'center', margin: '8px 0', fontVariantNumeric: 'tabular-nums' } }, '0:00');
     const btn = h('button', { 'aria-label': 'Grabar', style: { width: '76px', height: '76px', borderRadius: '38px', background: '#ff453a', margin: '6px auto', display: 'block', boxShadow: '0 0 0 5px var(--s1),0 0 0 7px #fff' } });
-    const msg = note(`Se colocará en ${fmtS(startAt)}. Al grabar, el vídeo se reproduce sin sonido para que hables encima. Toca para empezar y vuelve a tocar para parar.`);
+    const msg = h('div', { class: 'note', style: { textAlign: 'center' } }, 'Toca para grabar y vuelve a tocar para parar. El vídeo se reproduce sin sonido mientras hablas.');
     btn.onclick = async () => {
       if (rec) { if (rec.state === 'recording') rec.stop(); return; } if (asking) return; asking = true;
       pause(); audioMode('play-and-record'); // en iPhone hay que pedirlo antes de abrir el micrófono

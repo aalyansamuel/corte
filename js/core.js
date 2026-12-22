@@ -25,6 +25,7 @@ export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().to
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 export const lerp = (a, b, p) => a + (b - a) * p;
 export const idle = (fn, ms = 1500) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: ms }) : setTimeout(fn, 60));
+export const afterPaint = (fn) => requestAnimationFrame(() => setTimeout(fn)); // lo que no hace falta para la primera imagen
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const $ = (s, r = document) => r.querySelector(s);
 export function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
@@ -206,16 +207,16 @@ export async function saveProject(p) {
 let toastT = 0;
 export function toast(msg, ms = 2400) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms); }
 export function busy(msg) { const b = $('#busy'); if (!b) return; b.textContent = msg || ''; b.style.display = msg ? 'block' : 'none'; }
-export function dialog({ title = '', text = '', input = null, buttons = [{ label: 'Aceptar', value: true, acc: true }] }) {
+export function dialog({ title = '', text = '', input = null, cancel = false, stack = false, buttons = [{ label: 'Aceptar', value: true, acc: true }] }) { // cancel: tocar fuera o Escape cierra sin elegir nada; stack: opciones una debajo de otra
   return new Promise((res) => {
     const m = $('#modal'); $('#mT').textContent = title; $('#mP').textContent = text; const x = $('#mX'); x.innerHTML = '';
     let inp = null;
     if (input != null) { inp = h('input', { class: 'inp', value: input, maxlength: 80 }); x.append(inp); setTimeout(() => { inp.focus(); inp.select(); }, 60); }
-    const a = $('#mA'); a.innerHTML = ''; const no = buttons.find((b) => !b.value);
+    const a = $('#mA'); a.replaceChildren(); a.classList.toggle('stack', stack); const no = cancel ? { value: null } : buttons.find((b) => !b.value);
     const key = (e) => { if (e.key === 'Escape' && no) done(no.value); };
     const done = (v) => { m.style.display = 'none'; m.onclick = null; removeEventListener('keydown', key); res(inp ? (v ? inp.value.trim() : null) : v); };
     addEventListener('keydown', key); m.onclick = (e) => { if (e.target === m && no) done(no.value); };
-    for (const b of buttons) a.append(h('button', { class: 'btn sm' + (b.acc ? ' acc' : ''), style: b.danger ? { background: 'var(--red)', color: '#fff' } : null, onclick: () => done(b.value) }, b.label));
+    for (const b of buttons) a.append(h('button', { class: 'btn sm' + (b.acc ? ' main' : b.danger ? ' del' : ''), onclick: () => done(b.value) }, b.label));
     if (inp) inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') done(true); });
     m.style.display = 'flex';
   });

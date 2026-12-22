@@ -121,9 +121,11 @@ export function frameState(t, L = layoutMain()) {
 // ---------- fondo ----------
 let group = null, tiny = null, mid = null, lastBg = { id: null, at: 0 };
 const stillBg = new Map();
-function drawBg(ctx, W, H, fr, alpha = 1) {
-  const bg = S.project.bg || {};
+function drawBg(ctx, W, H, fr, src, alpha = 1) {
+  const bg = S.project.bg || {}, im = bg.mode === 'image' && bg.mid && src.back(bg.mid);
+  if (im) { const s = Math.max(W / im.width, H / im.height), w = im.width * s, h = im.height * s; ctx.globalAlpha = 1; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(im, (W - w) / 2, (H - h) / 2, w, h); return; }
   if (bg.mode !== 'blur' || !fr) { ctx.globalAlpha = 1; ctx.fillStyle = bg.color || '#000'; ctx.fillRect(0, 0, W, H); return; }
+  if (fr.orig) { const o = src.img(fr.orig); if (o) fr = { el: o, w: o.width, h: o.height, still: fr.orig }; } // a una foto recortada le hace de fondo la original
   ctx.save(); ctx.globalAlpha = alpha; ctx.imageSmoothingQuality = 'high';
   if (fr.still) { // el fondo de una foto no cambia: se calcula una vez
     const key = fr.still + ':' + W + 'x' + H; let c = stillBg.get(key);
@@ -140,7 +142,7 @@ function paintBlur(ctx, W, H, fr) {
   const now = performance.now();
   if (!fr.bgId || lastBg.id !== fr.bgId || now - lastBg.at > 90) { // en la vista previa el desenfoque se renueva ~11 veces por segundo
     const t = tiny.getContext('2d'), s = Math.max(tw / fr.w, th / fr.h), x = (tw - fr.w * s) / 2, y = (th - fr.h * s) / 2;
-    t.imageSmoothingQuality = 'high'; put(t, fr, x, y, fr.w * s, fr.h * s);
+    t.fillStyle = '#000'; t.fillRect(0, 0, tw, th); t.imageSmoothingQuality = 'high'; put(t, fr, x, y, fr.w * s, fr.h * s); // la base negra evita que asome el clip anterior tras una imagen con transparencia
     const m = mid.getContext('2d'); m.imageSmoothingQuality = 'high'; m.drawImage(tiny, 0, 0, mw, mh);
     lastBg.id = fr.bgId || null; lastBg.at = now;
   }
@@ -302,16 +304,16 @@ export function drawFrame(ctx, W, H, t, src) {
   const p = S.project, L = layoutMain();
   ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   const am = activeMain(t, L);
-  if (!am) { ctx.fillStyle = p.bg.color || '#000'; ctx.fillRect(0, 0, W, H); }
+  if (!am) drawBg(ctx, W, H, null, src);
   else {
     const { a, b } = am, pr = am.p, la = t - a.start, lb = b ? t - b.start : 0;
     const fa = src.frame(a.c), fb = b && src.frame(b.c);
     const main = (e, fr, local, tx) => drawVisual(ctx, W, H, e.c, local, fr, src, null, tx);
-    if (!b) { const an = animOf(src, a.c, la, a.d, W, H); if (!covers(a.c, fa, W, H, an)) drawBg(ctx, W, H, fa); drawVisual(ctx, W, H, a.c, la, fa, src, an); }
+    if (!b) { const an = animOf(src, a.c, la, a.d, W, H); if (!covers(a.c, fa, W, H, an)) drawBg(ctx, W, H, fa, src); drawVisual(ctx, W, H, a.c, la, fa, src, an); }
     else {
       const dom = pr < 0.5 ? fa : fb, e = ease(pr);
       // un clip con su fondo, como una sola imagen (desplazada)
-      const whole = (c, en, fr, local, dx = 0, dy = 0) => { const an = animOf(src, en.c, local, en.d, W, H); c.save(); c.translate(Math.round(dx), Math.round(dy)); if (!covers(en.c, fr, W, H, an)) drawBg(c, W, H, fr); drawVisual(c, W, H, en.c, local, fr, src, an); c.restore(); };
+      const whole = (c, en, fr, local, dx = 0, dy = 0) => { const an = animOf(src, en.c, local, en.d, W, H); c.save(); c.translate(Math.round(dx), Math.round(dy)); if (!covers(en.c, fr, W, H, an)) drawBg(c, W, H, fr, src); drawVisual(c, W, H, en.c, local, fr, src, an); c.restore(); };
       switch (am.type) {
         case 'black': case 'white': {
           if (pr < 0.5) whole(ctx, a, fa, la); else whole(ctx, b, fb, lb);
@@ -319,8 +321,8 @@ export function drawFrame(ctx, W, H, t, src) {
         }
         case 'slideL': whole(ctx, a, fa, la, -Math.round(e * W)); whole(ctx, b, fb, lb, W - Math.round(e * W)); break;
         case 'slideU': whole(ctx, a, fa, la, 0, -Math.round(e * H)); whole(ctx, b, fb, lb, 0, H - Math.round(e * H)); break;
-        case 'zoom': drawBg(ctx, W, H, fa); drawBg(ctx, W, H, fb, pr); main(a, fa, la, { s: 1 + e * 0.6, a: 1 - pr }); main(b, fb, lb, { s: 0.85 + 0.15 * e, a: pr }); break;
-        case 'spin': drawBg(ctx, W, H, dom); if (pr < 0.5) main(a, fa, la, { r: e * 180, s: 1 - pr }); else main(b, fb, lb, { r: (e - 1) * 180, s: pr }); break;
+        case 'zoom': drawBg(ctx, W, H, fa, src); drawBg(ctx, W, H, fb, src, pr); main(a, fa, la, { s: 1 + e * 0.6, a: 1 - pr }); main(b, fb, lb, { s: 0.85 + 0.15 * e, a: pr }); break;
+        case 'spin': drawBg(ctx, W, H, dom, src); if (pr < 0.5) main(a, fa, la, { r: e * 180, s: 1 - pr }); else main(b, fb, lb, { r: (e - 1) * 180, s: pr }); break;
         case 'wipe': case 'circle': {
           whole(ctx, a, fa, la); ctx.save(); ctx.beginPath();
           if (am.type === 'wipe') ctx.rect(0, 0, W * e, H); else ctx.arc(W / 2, H / 2, (e * Math.hypot(W, H)) / 2, 0, Math.PI * 2);

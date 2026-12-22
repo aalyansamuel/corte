@@ -1,7 +1,7 @@
 // Exportación en máxima calidad: renderizado fotograma a fotograma + WebCodecs (H.264/HEVC + AAC) en MP4.
 import { S, h, icon, $, toast, fmt, fmtBytes, canvasSize, projDur, clamp, changed, ac, IN_CLAUDE } from './core.js';
-import { openSheet, closeSheet, seg, slider, note, label, toggleRow } from './kit.js';
-import { MB, loadMB, getAudioBuffer, warmImage, imageNow, dropImages, seekEl } from './media.js';
+import { openSheet, closeSheet, seg, slider, note, label, toggle, btn, btns } from './kit.js';
+import { MB, loadMB, getAudioBuffer, warmImage, imageNow, dropImage, holdImages, seekEl } from './media.js';
 import { drawFrame, visualsAt, frameState, loadFonts, effAdj, shownSize } from './render.js';
 import { isNeutral } from './gl.js';
 import { audioItems, mayClip, schedule, makeMaster, previewSource, syncVideos, viewT, pause } from './player.js';
@@ -35,65 +35,67 @@ export function openExport() {
   if (T <= 0) return toast('Añade algún vídeo o foto primero');
   if (!p.main.length && !p.ovl.length) return toast('Solo hay audio: añade una foto o un vídeo para poder exportar');
   const d = directClip(); let direct = false;
-  openSheet('Exportar', (b) => {
-    const info = h('div', { class: 'note', style: { fontSize: '13px' } });
+  openSheet('Exportar', (b, foot) => {
+    const info = h('div', { class: 'note', style: { textAlign: 'center', margin: '0 0 10px' } });
     const upd = () => {
-      if (direct) { info.textContent = `${d.rec.w} × ${d.rec.h} · ${Math.round(d.rec.fps || 30)} fps · ${d.rec.codec === 'hevc' ? 'HEVC' : 'H.264'} · imagen original sin recomprimir · ${fmt(T)}`; return; }
+      if (direct) { info.textContent = `${d.rec.w} × ${d.rec.h} · ${Math.round(d.rec.fps || 30)} fps · ${fmt(T)}`; return; }
       const [w, hh] = canvasSize(p.ratio, e.res), vb = videoBitrate(w, hh, e.fps, e.q, e.codec, e.mbps);
-      info.textContent = `${w} × ${hh} · ${e.fps} fps · ${e.codec === 'hevc' ? 'HEVC' : 'H.264'} · ${(vb / 1e6).toFixed(0)} Mbps · ${fmt(T)} · ≈ ${fmtBytes(((vb + 320e3) * T) / 8)}`;
-      $('#eRes').firstChild.textContent = (RES.find((r) => r[0] === e.res) || [0, '1080p'])[1].toUpperCase();
+      info.textContent = `${w} × ${hh} · ${(vb / 1e6).toFixed(0)} Mbps · ≈ ${fmtBytes(((vb + 320e3) * T) / 8)}`;
     };
     const set = (k) => (v) => { e[k] = isNaN(+v) ? v : +v; changed(); upd(); custom.style.display = e.q === 'custom' ? '' : 'none'; };
-    const custom = slider('Mbps', () => e.mbps || 30, (v) => { e.mbps = v; upd(); }, { min: 4, max: 150, step: 1, show: (v) => v + ' Mbps', undo: false });
+    const custom = slider('Mbps', () => e.mbps || 30, (v) => { e.mbps = v; upd(); }, { min: 4, max: 150, step: 1, show: (v) => String(v), undo: false });
     custom.style.display = e.q === 'custom' ? '' : 'none';
     // aparece solo si se puede; se activa sola cuando recomprimir no aportaría nada
-    const db = h('button', { class: 'btn sm', style: { marginBottom: '6px' } }, '⚡ Copia directa'), dn = note('Tu vídeo no tiene cambios de imagen: se copia tal cual, sin perder calidad y en segundos. Se ignoran resolución, fps y calidad.');
-    const dBox = h('div', { style: { display: 'none' } }, db, dn), setD = (v) => { direct = v; db.classList.toggle('acc', v); rest.style.display = v ? 'none' : ''; upd(); };
-    db.onclick = () => setD(!direct); const rest = h('div');
-    const codecSeg = seg([['avc', 'H.264 · compatible'], ['hevc', 'HEVC · más eficiente']], e.codec, set('codec'));
-    b.append(
-      h('button', { class: 'btn sm', style: { marginBottom: '6px' }, onclick: () => { Object.assign(e, { res: 1080, fps: Math.min(30, e.fps), q: 'max', codec: 'avc' }); changed(); closeSheet(); openExport(); } }, '★ Ajuste ideal para Instagram'),
-      dBox, rest);
-    rest.append(label('Resolución'), seg(RES, e.res, set('res')),
-      label('Fotogramas por segundo'), seg([24, 25, 30, 50, 60].map((v) => [v, String(v)]), e.fps, set('fps')),
-      label('Calidad'), seg([['high', 'Alta'], ['max', 'Máxima'], ['custom', 'A medida']], e.q, set('q')), custom,
-      label('Códec'), codecSeg,
-      h('div', { style: { marginTop: '8px' } }, toggleRow('Modo compatible', () => e.mode === 'compat', (v) => { e.mode = v ? 'compat' : 'auto'; changed(); }, { undo: false })),
-      note('Usa «Modo compatible» solo si un vídeo sale con colores raros o falla la exportación: decodifica con el reproductor del sistema (más lento).'));
-    b.append(info,
-      h('button', { class: 'btn acc', style: { width: '100%', marginTop: '10px' }, onclick: () => { closeSheet(); runExport({ ...e, direct }); } }, icon('down'), 'Exportar vídeo'),
-      note('Sin marca de agua. Mantén la app abierta y la pantalla encendida mientras exporta. Instagram trabaja a 1080 de ancho: exportar más grande no mejora allí, pero sí para guardarlo en tu galería.'));
+    const rest = h('div'), setD = (v) => { direct = v; tg.refresh(); rest.style.display = v ? 'none' : ''; upd(); }, tg = toggle('Copia directa', () => direct, (v) => setD(v), { undo: false });
+    const dBox = h('div', { style: { display: 'none' } }, btns(tg), note('No has cambiado la imagen: se copia tal cual, sin perder nada de calidad y en segundos.'));
+    const codecSeg = seg([['avc', 'H.264, compatible'], ['hevc', 'HEVC, pesa menos']], e.codec, set('codec')), more = h('div'), open = btn('Más opciones', () => { more.style.display = ''; open.remove(); }, 'sm', icon('dn'));
+    b.append(dBox, rest);
+    rest.append(label('Resolución'), seg(RES, e.res, set('res')), note('1080p para Instagram y TikTok; 4K para guardarlo en tu galería.'),
+      label('Fotogramas por segundo'), seg([24, 25, 30, 50, 60].map((v) => [v, String(v)]), e.fps, set('fps')), open, more);
+    more.append(label('Calidad'), seg([['high', 'Alta'], ['max', 'Máxima'], ['custom', 'A medida']], e.q, set('q')), custom, label('Formato del archivo'), codecSeg,
+      btns(toggle('Modo compatible', () => e.mode === 'compat', (v) => { e.mode = v ? 'compat' : 'auto'; changed(); }, { undo: false })), note('Úsalo solo si un vídeo sale con colores raros o la exportación falla: es más lento.'));
+    if (e.q === 'max' && e.codec === 'avc' && e.mode !== 'compat') more.style.display = 'none'; else open.remove(); // lo que ya está al máximo no estorba
+    foot.append(info, btn('Exportar vídeo', () => { closeSheet(); runExport({ ...e, direct }); }, 'main wide'));
     upd();
     if (d) directStart(d).then((r) => { if (!r) return; r.input.dispose?.(); dBox.style.display = ''; if (d.rec.blind || (Math.min(d.rec.w, d.rec.h) <= e.res && (d.rec.codec === 'avc' || e.codec === 'hevc'))) setD(true); }).catch(() => {});
     const hv = codecSeg.children[1], off = () => { hv.disabled = true; hv.style.opacity = 0.35; if (e.codec === 'hevc') { e.codec = 'avc'; codecSeg.paint('avc'); upd(); } };
     if (caps.hevc === false) off(); // HEVC solo se ofrece si el dispositivo sabe crearlo
     else if (caps.hevc === null) loadMB().then((m) => m && m.canEncodeVideo('hevc', { width: 1920, height: 1080 })).then((ok) => { caps.hevc = !!ok; if (!ok) off(); }).catch(off);
-  });
+  }, { over: true });
 }
 
 // ---------- fuente de fotogramas para exportar ----------
 class ExportSource {
-  constructor(W, H, fps, N, mode) { this.W = W; this.H = H; this.fps = fps; this.N = N; this.mode = mode; this.maxSide = 4096; this.exact = true; this.cur = new Map(); this.sinks = new Map(); this.sizes = new Map(); }
+  constructor(W, H, fps, N, mode) { this.W = W; this.H = H; this.fps = fps; this.N = N; this.mode = mode; this.maxSide = 4096; this.exact = true; this.cur = new Map(); this.sinks = new Map(); this.sizes = new Map(); this.shots = new Map(); holdImages(true); }
   img(mid) { return imageNow(mid, 600); }
-  // cada foto se prepara una vez, justo al tamaño en que se va a ver (antes se reescalaban 12 MP en cada fotograma)
-  async photos(clips) {
-    for (const c of clips) { const r = S.media.get(c.mid), side = Math.min(4096, Math.max(64, Math.ceil(shownSize(c, r.w, r.h, this.W, this.H)))); this.sizes.set(c.id, side); await warmImage(c.mid, side); }
+  back(mid) { return imageNow(mid, this.sizes.get('back')); }
+  // Cada foto se prepara una vez, justo al tamaño en que se va a ver, poco antes de que salga, y se suelta después:
+  // un vídeo con decenas de fotos en 4K no las tiene todas en memoria a la vez
+  async photos() {
+    const clips = [...S.project.main, ...S.project.ovl].filter((c) => c.kind === 'image');
+    for (const c of clips) { const r = S.media.get(c.mid); this.sizes.set(c.id, Math.min(4096, Math.max(64, Math.ceil(shownSize(c, r.w, r.h, this.W, this.H))))); }
+    const bg = S.project.bg, r = bg.mode === 'image' && bg.mid && S.media.get(bg.mid); if (r) { const side = Math.min(4096, Math.ceil(Math.max(this.W / r.w, this.H / r.h) * Math.max(r.w, r.h))); this.sizes.set('back', side); await warmImage(bg.mid, side); }
+    await Promise.all(clips.filter((c) => c.orig).map((c) => warmImage(c.orig, 600)));
   }
+  shot(c) { let p = this.shots.get(c.id); if (!p) { p = warmImage(c.mid, this.sizes.get(c.id)); p.catch(() => {}); this.shots.set(c.id, p); } return p; }
   frame(c) {
     if (c.kind !== 'image') return this.cur.get(c.id) || null;
-    const im = imageNow(c.mid, this.sizes.get(c.id)), r = S.media.get(c.mid); return im ? { el: im, w: r.w, h: r.h, still: c.mid, opaque: r.opaque ?? /jpe?g|heic|heif/i.test(r.type), now: true } : null;
+    const im = imageNow(c.mid, this.sizes.get(c.id)), r = S.media.get(c.mid); return im ? { el: im, w: r.w, h: r.h, still: c.mid, orig: c.orig, opaque: r.opaque ?? /jpe?g|heic|heif/i.test(r.type), now: true } : null;
   }
   plan() { // lista de instantes de origen por clip, en orden, y clips activos por fotograma
-    const lists = new Map(); this.frameIds = []; this.starts = new Map();
+    const lists = new Map(), pics = new Map(); this.frameIds = []; this.starts = new Map(); this.ends = new Map(); const at = (m, i, x) => m.set(i, [...(m.get(i) || []), x]);
     for (let i = 0; i < this.N; i++) {
       const ids = [];
-      for (const v of visualsAt((i + 0.5) / this.fps)) if (v.c.kind === 'video') { // a mitad del fotograma: nunca cae justo en la frontera entre dos imágenes
-        let l = lists.get(v.c.id); if (!l) { lists.set(v.c.id, (l = { c: v.c, ts: [], last: i })); const a = Math.max(0, i - 20); this.starts.set(a, [...(this.starts.get(a) || []), v.c.id]); }
+      for (const v of visualsAt((i + 0.5) / this.fps)) if (v.c.kind === 'image') { const q = pics.get(v.c.id); if (q) q.last = i; else pics.set(v.c.id, { c: v.c, first: i, last: i }); }
+      else { // a mitad del fotograma: nunca cae justo en la frontera entre dos imágenes
+        let l = lists.get(v.c.id); if (!l) { lists.set(v.c.id, (l = { c: v.c, ts: [], last: i })); at(this.starts, Math.max(0, i - 20), v.c.id); }
         l.ts.push(v.srcT); l.last = i; ids.push(v.c.id);
       }
       this.frameIds.push(ids);
     }
-    this.lists = lists;
+    this.lists = lists; this.picAhead = new Map(); this.picNow = new Map(); const until = new Map();
+    for (const q of pics.values()) { at(this.picAhead, Math.max(0, q.first - 20), q.c); at(this.picNow, q.first, q.c); const k = q.c.mid + ':' + this.sizes.get(q.c.id); until.set(k, Math.max(until.get(k) || 0, q.last)); }
+    for (const [k, i] of until) at(this.ends, i, k);
   }
   open(id) { let s = this.sinks.get(id); if (!s) this.sinks.set(id, (s = this.start(id))); return s; }
   async start(id) {
@@ -119,6 +121,9 @@ class ExportSource {
   }
   async prepare(i) {
     for (const id of this.starts.get(i) || []) this.open(id).catch(() => {}); // el clip siguiente se abre 20 fotogramas antes
+    for (const k of this.ends.get(i - 1) || []) { const [mid, side] = k.split(':'); if (+side !== 1600 && +side !== 600) dropImage(mid, side); } // esas dos medidas las usa la vista previa
+    for (const c of this.picAhead.get(i) || []) this.shot(c);
+    for (const c of this.picNow.get(i) || []) await this.shot(c);
     for (const id of this.frameIds[i]) {
       const L = this.lists.get(id), s = await this.open(id), want = L.ts[s.pos++];
       if (s.kind !== 'el') {
@@ -138,7 +143,7 @@ class ExportSource {
     s.next?.then((r) => r?.value?.close?.()).catch(() => {});
     try { s.it?.return?.(); } catch {} try { s.input?.dispose?.(); } catch {} if (s.v) { s.v.removeAttribute('src'); s.v.load(); s.v.remove(); }
   }
-  dispose() { for (const id of [...this.sinks.keys()]) this.drop(id); dropImages([...this.sizes.values()].filter((x) => x !== 1600)); }
+  dispose() { for (const id of [...this.sinks.keys()]) this.drop(id); for (const c of [...S.project?.main || [], ...S.project?.ovl || []]) { const s = this.sizes.get(c.id); if (s && s !== 1600 && s !== 600) dropImage(c.mid, s); } const b = this.sizes.get('back'); if (b && b !== 1600 && b !== 600) dropImage(S.project?.bg.mid, b); holdImages(false); }
 }
 
 export async function mixAudio(T, sr = 48000) {
@@ -179,9 +184,9 @@ function progressUI(title) {
   const ex = $('#exp'); ex.innerHTML = ''; ex.classList.add('on'); cancelled = false;
   const r = 58, C = 2 * Math.PI * r;
   const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); ring.setAttribute('viewBox', '0 0 132 132'); ring.setAttribute('class', 'ring');
-  ring.innerHTML = `<circle cx="66" cy="66" r="${r}" stroke="#2b2b30"/><circle id="xr" cx="66" cy="66" r="${r}" stroke="#ffd60a" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C}" transform="rotate(-90 66 66)"/>`;
+  ring.innerHTML = `<circle cx="66" cy="66" r="${r}" /><circle id="xr" cx="66" cy="66" r="${r}" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C}" transform="rotate(-90 66 66)"/>`;
   const pc = h('div', { class: 'big' }, '0 %'), sub = h('div', { class: 'mut' }, title), eta = h('div', { class: 'mut', style: { fontSize: '13px' } }, 'Preparando…');
-  ex.append(h('div', { class: 'wrap' }, ring, pc, sub, eta, h('div', { class: 'note' }, 'No cierres la app ni bloquees la pantalla.')),
+  ex.append(h('div', { class: 'wrap' }, ring, pc, sub, eta, h('div', { class: 'note' }, 'Deja la app abierta y la pantalla encendida.')),
     h('button', { class: 'btn', onclick: () => { cancelled = true; eta.textContent = 'Cancelando…'; } }, 'Cancelar'));
   const t0 = performance.now(), arc = ring.querySelector('#xr'); let at = 0;
   return {
@@ -215,7 +220,7 @@ export async function runExport(cfg) {
   let output = null;
   try {
     ui.set(0, 'Preparando imágenes y sonido…');
-    const [audio] = await Promise.all([mixAudio(T), loadFonts(p.ovl.filter((o) => o.type === 'text')), src.photos([...p.main, ...p.ovl].filter((c) => c.kind === 'image')),
+    const [audio] = await Promise.all([mixAudio(T), loadFonts(p.ovl.filter((o) => o.type === 'text')), src.photos(),
       ...p.ovl.filter((o) => o.type === 'song' && o.artMid).map((o) => warmImage(o.artMid, 600))]);
     const { acodec, abr } = await audioCodec(audio);
     const tgt = await openTarget();
@@ -323,13 +328,10 @@ function showResult(file, m) {
     catch (e) { if (e && e.code === 'declined') return; toast(e && e.code === 'host_unavailable' ? 'Abre Corte en el navegador para guardar el vídeo' : 'No se pudo guardar: ' + ((e && e.message) || e)); }
   };
   const save = async () => { try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') toast('No se pudo abrir el menú de compartir'); } };
-  const a = h('a', { href: url, download: file.name, class: 'btn' + (canShare ? '' : ' acc'), style: { textDecoration: 'none' } }, icon('down'), 'Descargar');
-  ex.append(
-    h('div', { class: 'wrap' }, v,
-      h('div', {}, h('b', { style: { fontSize: '18px' } }, '¡Vídeo listo!'), h('div', { class: 'mut', style: { fontSize: '13px', marginTop: '4px' } },
-        `${m.W} × ${m.H} · ${m.fps} fps · ${m.codec === 'hevc' ? 'HEVC' : m.codec === 'avc' ? 'H.264' : m.codec}${m.direct ? ' · imagen original' : m.vb ? ' · ' + Math.round(m.vb / 1e6) + ' Mbps' : ''}${m.acodec ? ' · ' + m.acodec.toUpperCase() + ' ' + Math.round(m.abr / 1000) + ' kbps' : ''} · ${fmtBytes(file.size)}`)),
-      h('div', { class: 'acts' }, viaClaude ? h('button', { class: 'btn acc', onclick: saveClaude }, icon('down'), 'Guardar vídeo') : canShare ? h('button', { class: 'btn acc', onclick: save }, icon('share'), 'Guardar o compartir') : null, viaClaude ? null : a),
-      h('div', { class: 'note', style: { maxWidth: '420px' } }, canShare || viaClaude ? 'En el menú, elige «Guardar vídeo» para tenerlo en Fotos. ' : 'Se guarda en tu carpeta de Descargas. ',
-        'Para que Instagram no lo comprima de más: Ajustes y privacidad › Calidad de archivos multimedia › activa «Subir con la calidad más alta».')),
-    h('button', { class: 'btn', onclick: () => { v.pause(); v.removeAttribute('src'); v.load(); setTimeout(() => URL.revokeObjectURL(url), 60e3); ex.classList.remove('on'); ex.innerHTML = ''; } }, 'Volver al editor'));
+  const two = canShare || viaClaude, a = h('a', { href: url, download: file.name, class: 'btn wide' + (two ? '' : ' main'), style: { textDecoration: 'none', color: two ? 'inherit' : '' } }, 'Descargar');
+  const leave = () => { v.pause(); v.removeAttribute('src'); v.load(); setTimeout(() => URL.revokeObjectURL(url), 60e3); ex.classList.remove('on'); ex.replaceChildren(); };
+  ex.append(h('div', { class: 'wrap' }, v, h('div', {}, h('b', { style: { fontSize: '18px' } }, 'Vídeo listo'), h('div', { class: 'mut', style: { fontSize: '13px', marginTop: '4px' } },
+    [`${m.W} × ${m.H}`, `${m.fps} fps`, m.direct ? 'imagen original' : m.vb ? Math.round(m.vb / 1e6) + ' Mbps' : null, m.codec === 'avc' ? null : m.codec === 'hevc' ? 'HEVC' : m.codec, fmtBytes(file.size)].filter(Boolean).join(' · ')))),
+  h('div', { class: 'acts' }, viaClaude ? btn('Guardar vídeo', saveClaude, 'main wide') : canShare ? btn('Guardar o compartir', save, 'main wide') : '', viaClaude ? '' : a, btn('Volver al editor', leave, 'wide')),
+  two ? h('div', { class: 'note', style: { textAlign: 'center', margin: '10px 0 0' } }, 'Elige «Guardar vídeo» para tenerlo en Fotos.') : '');
 }

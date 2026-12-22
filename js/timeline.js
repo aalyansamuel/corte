@@ -1,19 +1,21 @@
-// Línea de tiempo estilo CapCut: cabezal fijo en el centro, desplazamiento nativo, pellizco para zoom,
-// tiradores para recortar y arrastre para mover superposiciones y audio.
+// Línea de tiempo: cabezal fijo en el centro, desplazamiento nativo, pellizco para zoom, tiradores para recortar
+// y mantener pulsado para mover textos y audio o cambiar el orden de los clips.
 // El dibujo vive dentro de la zona desplazable y cubre más ancho del que se ve: al moverse o reproducir
 // lo desplaza el navegador, sin repintar; solo se vuelve a dibujar al acercarse al borde o si algo cambia.
-import { S, bus, layoutMain, projDur, mainEnd, ovDur, clamp, touch, changed, select, fmt } from './core.js';
+import { S, bus, layoutMain, projDur, mainEnd, ovDur, clamp, lerp, touch, changed, select, fmt } from './core.js';
 import { seek, pause, peek } from './player.js';
 
 let wrap, sc, sp, cv, ctx, vw = 0, vh = 0, dpr = 1, lastSet = NaN, raf = 0, hold = false;
 let wheelT = 0, M = 0, CW = 0, ox = 0, pa = 0, pb = -1, liteUntil = 0, fullT = 0; // margen, ancho del dibujo, origen y tramo pintado (px del contenido)
-const RULER = 22, MAIN_Y = 30, MAIN_H = 54, HANDLE = 14;
-const COLORS = { text: '#7c5cff', sticker: '#ff9f0a', song: '#ff375f', media: '#0a84ff' };
+const MAIN_Y = 30, MAIN_H = 54, HANDLE = 14;
+// tonos apagados y de la misma intensidad: se distinguen sin competir con tus imágenes
+const COLORS = { text: '#5a67a8', sticker: '#8a6a34', song: '#94546f', media: '#3b7294', audio: '#24594d', wave: '#86cbb7' }, UI = { acc: '#fff', ink: '#111', clip: '#232327', key: '#38383e', mut: '#a3a3ad' };
 let geo = { rows: [], arows: [], rowH: 24, arowH: 28, oy: 0, ay: 0 };
 export const TL = { onTapAdd: null, onTapTransition: null };
 
 export function initTimeline() {
   wrap = document.getElementById('tl'); sc = document.getElementById('tlS'); sp = document.getElementById('tlSp'); cv = document.getElementById('tlC'); ctx = cv.getContext('2d'); sp.append(cv);
+  const css = getComputedStyle(document.documentElement); for (const [k, v] of [['acc', '--acc'], ['ink', '--acc-ink'], ['clip', '--s2'], ['key', '--s3'], ['mut', '--mut']]) UI[k] = css.getPropertyValue(v).trim() || UI[k];
   new ResizeObserver(resize).observe(wrap);
   sc.addEventListener('scroll', onScroll, { passive: true });
   sc.addEventListener('touchstart', onTouchStart, { passive: false });
@@ -97,9 +99,10 @@ function paint() {
   const o0 = Math.max(0, Math.min(Math.round(sl) - M, spW - CW)); if (o0 !== ox) { ox = o0; cv.style.transform = `translateX(${ox}px)`; }
   ca = lite ? Math.max(0, sl - ox - 30) : 0; cb = lite ? Math.min(CW, sl - ox + vw + 30) : CW; pa = ox + ca; pb = ox + cb;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, CW, vh);
+  if (G && G.mode === 'order') return paintOrder();
   // regla
   const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120], step = steps.find((s) => s * S.pps >= 64) || 300, T = projDur();
-  ctx.fillStyle = '#7d7d86'; ctx.font = '10px -apple-system,sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+  ctx.fillStyle = UI.mut; ctx.font = '11px -apple-system,sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
   const at = (x) => (x + ox - gx - vw / 2) / S.pps, t0 = Math.max(0, Math.floor(at(ca) / step) * step), t1 = Math.min(at(cb), T + step);
   for (let t = t0; t <= t1; t += step) {
     const x = X(t); ctx.fillText(step < 1 && t % 1 ? '' : fmt(t), x, 10);
@@ -116,30 +119,33 @@ function paint() {
   // botón de transición entre clips y botón «+»
   const L = layoutMain();
   L.forEach((e, i) => {
-    if (!joint(L, i)) return; const x = X(L[i + 1].start) - 1, y = MAIN_Y + MAIN_H / 2;
+    if (!joint(L, i) || (sel && (sel.id === e.c.id || sel.id === L[i + 1].c.id))) return; const x = X(L[i + 1].start) - 1, y = MAIN_Y + MAIN_H / 2;
     if (x < ca - 20 || x > cb + 20) return;
-    ctx.fillStyle = e.c.tr.type !== 'none' ? '#ffd60a' : '#fff'; rr(x - 9, y - 9, 18, 18, 4); ctx.fill();
-    ctx.fillStyle = '#111'; ctx.beginPath(); ctx.moveTo(x - 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x - 5, y + 4.5); ctx.closePath(); ctx.moveTo(x + 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x + 5, y + 4.5); ctx.closePath(); ctx.fill();
+    const set = e.c.tr.type !== 'none'; ctx.fillStyle = set ? UI.acc : '#fff'; rr(x - 9, y - 9, 18, 18, 5); ctx.fill();
+    ctx.fillStyle = set ? UI.ink : '#111'; ctx.beginPath(); ctx.moveTo(x - 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x - 5, y + 4.5); ctx.closePath(); ctx.moveTo(x + 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x + 5, y + 4.5); ctx.closePath(); ctx.fill();
   });
   const ax = X(mainEnd()) + 14;
-  ctx.fillStyle = '#fff'; rr(ax, MAIN_Y + MAIN_H / 2 - 17, 34, 34, 8); ctx.fill();
-  ctx.strokeStyle = '#000'; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(ax + 17, MAIN_Y + MAIN_H / 2 - 8); ctx.lineTo(ax + 17, MAIN_Y + MAIN_H / 2 + 8); ctx.moveTo(ax + 9, MAIN_Y + MAIN_H / 2); ctx.lineTo(ax + 25, MAIN_Y + MAIN_H / 2); ctx.stroke();
-  if (!S.project.main.length) { ctx.fillStyle = '#8e8e96'; ctx.textAlign = 'left'; ctx.font = '13px -apple-system,sans-serif'; ctx.fillText('Añade vídeos o fotos', ax + 44, MAIN_Y + MAIN_H / 2); }
+  ctx.fillStyle = UI.key; rr(ax, MAIN_Y + MAIN_H / 2 - 18, 36, 36, 11); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(ax + 18, MAIN_Y + MAIN_H / 2 - 7); ctx.lineTo(ax + 18, MAIN_Y + MAIN_H / 2 + 7); ctx.moveTo(ax + 11, MAIN_Y + MAIN_H / 2); ctx.lineTo(ax + 25, MAIN_Y + MAIN_H / 2); ctx.stroke();
   // selección
   const s = sel && R.find((r) => r.id === sel.id);
   if (s) {
     const x0 = X(s.t0), x1 = X(s.t1);
-    ctx.strokeStyle = G && G.mode === 'move' ? '#ffd60a' : '#fff'; ctx.lineWidth = 2; rr(x0, s.y - 1, x1 - x0, s.h + 2, 5); ctx.stroke();
-    for (const hx of [x0 - HANDLE + 2, x1 - 2]) { ctx.fillStyle = '#fff'; rr(hx, s.y - 1, HANDLE, s.h + 2, 4); ctx.fill(); ctx.fillStyle = '#333'; ctx.fillRect(hx + HANDLE / 2 - 1, s.y + s.h / 2 - 7, 2, 14); }
+    ctx.strokeStyle = UI.acc; ctx.lineWidth = 2; ctx.strokeRect(x0, s.y, x1 - x0, s.h);
+    for (const side of [0, 1]) { // los tiradores: por aquí se corta
+      const hx = side ? x1 - 1 : x0 - HANDLE + 1; ctx.fillStyle = UI.acc; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(hx, s.y - 1, HANDLE, s.h + 2, side ? [0, 6, 6, 0] : [6, 0, 0, 6]); else ctx.rect(hx, s.y - 1, HANDLE, s.h + 2); ctx.fill();
+      const gh = Math.min(16, s.h * 0.45); ctx.fillStyle = UI.ink; rr(hx + HANDLE / 2 - 1, s.y + (s.h - gh) / 2, 2, gh, 1); ctx.fill();
+    }
     if (s.k === 'main') { ctx.fillStyle = 'rgba(0,0,0,.65)'; const lab = (Math.round((s.t1 - s.t0) * 10) / 10).toFixed(1).replace('.', ',') + ' s';
     ctx.font = '600 10px -apple-system,sans-serif'; const lw = ctx.measureText(lab).width + 10; rr(x0 + 4, s.y + 3, lw, 15, 4); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.fillText(lab, x0 + 9, s.y + 11); }
   }
 }
 const joint = (L, i) => i < L.length - 1 && Math.min(L[i].d, L[i + 1].d) * S.pps > 44; // ¿cabe el botón de transición?
+const MUTE = new Path2D('M4 9h4l5-4v14l-5-4H4zM17 9l5 6M22 9l-5 6');
 function drawMain(r, x0, w) {
   const c = r.item, rec = S.media.get(c.mid), y = r.y, hh = r.h;
-  ctx.save(); rr(x0, y, w, hh, 5); ctx.clip(); ctx.fillStyle = '#26262b'; ctx.fillRect(x0, y, w, hh);
+  ctx.save(); rr(x0, y, w, hh, 6); ctx.clip(); ctx.fillStyle = UI.clip; ctx.fillRect(x0, y, w, hh);
   const th = rec && rec.thumbImgs;
   if (th && th.length) {
     const ar = clamp((rec.w || 9) / (rec.h || 16), 0.56, 1.78), tw = hh * ar;
@@ -152,28 +158,29 @@ function drawMain(r, x0, w) {
       ctx.drawImage(im, x + (tw - im.naturalWidth * s) / 2, y + (hh - im.naturalHeight * s) / 2, im.naturalWidth * s, im.naturalHeight * s);
     }
   }
-  const tags = [];
-  if (c.speed !== 1 && c.kind === 'video') tags.push(c.speed + 'x');
-  if (c.mute && c.kind === 'video') tags.push('🔇');
-  if (c.filter !== 'none') tags.push('✦');
-  if (tags.length) { ctx.font = '600 10px -apple-system,sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; const t = tags.join(' '), tw2 = ctx.measureText(t).width + 8; ctx.fillStyle = 'rgba(0,0,0,.6)'; rr(x0 + w - tw2 - 4, y + hh - 17, tw2, 14, 4); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillText(t, x0 + w - 8, y + hh - 10); }
+  const mute = c.mute && c.kind === 'video', txt = c.speed !== 1 && c.kind === 'video' ? String(c.speed).replace('.', ',') + 'x' : '';
+  if (txt || mute) {
+    ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; const tw2 = (txt ? ctx.measureText(txt).width : 0) + (mute ? 15 : 0) + 8, tx = x0 + w - tw2 - 4;
+    ctx.fillStyle = 'rgba(0,0,0,.6)'; rr(tx, y + hh - 19, tw2, 16, 5); ctx.fill(); ctx.fillStyle = '#fff'; if (txt) ctx.fillText(txt, tx + 4, y + hh - 10.5);
+    if (mute) { ctx.translate(tx + tw2 - 18, y + hh - 18); ctx.scale(0.58, 0.58); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(MUTE); }
+  }
   ctx.restore();
 }
 function ovlLabel(o) { return o.type === 'text' ? 'T  ' + o.text.replace(/\n/g, ' ') : o.type === 'sticker' ? o.emoji : o.type === 'song' ? '♪  ' + o.title : (S.media.get(o.mid)?.name || 'Superposición'); }
 // el nombre se repite a lo largo de las barras largas para que siempre se vea alguno
 function tag(txt, x0, w, y, col = '#fff', back = null) { const tw = ctx.measureText(txt).width, st = Math.max(vw * 0.8, tw + 60); for (let x = x0 + 7; x < x0 + w && x < cb; x += st) if (x > ca - st) { if (back) { ctx.fillStyle = back; ctx.fillRect(x - 3, y - 2, tw + 6, 15); } ctx.fillStyle = col; ctx.fillText(txt, x, y); } }
 function drawBar(r, x0, w, col, label) {
-  ctx.save(); rr(x0, r.y, w, r.h, 5); ctx.fillStyle = col; ctx.fill(); ctx.clip();
+  ctx.save(); rr(x0, r.y, w, r.h, 6); ctx.fillStyle = col; ctx.fill(); ctx.clip();
   if (r.item.type === 'media') { const rec = S.media.get(r.item.mid), im = rec?.thumbImgs?.[0]?.img; if (im && im.naturalWidth) { const s = r.h / im.naturalHeight; ctx.globalAlpha = 0.85; ctx.drawImage(im, x0, r.y, im.naturalWidth * s, r.h); ctx.globalAlpha = 1; } }
   ctx.fillStyle = '#fff'; ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
   tag(label, x0, w, r.y + r.h / 2 + 0.5); ctx.restore();
 }
 function drawAudio(r, x0, w) {
   const a = r.item, rec = S.media.get(a.mid);
-  ctx.save(); rr(x0, r.y, w, r.h, 5); ctx.fillStyle = '#16573f'; ctx.fill(); ctx.clip();
+  ctx.save(); rr(x0, r.y, w, r.h, 6); ctx.fillStyle = COLORS.audio; ctx.fill(); ctx.clip();
   const pk = rec && rec.peaks;
   if (pk) {
-    ctx.fillStyle = '#3ddc97'; const xs = x0 + Math.max(0, Math.ceil((ca - x0) / 3)) * 3, xe = Math.min(x0 + w, cb), mid = r.y + r.h / 2; ctx.beginPath();
+    ctx.fillStyle = COLORS.wave; const xs = x0 + Math.max(0, Math.ceil((ca - x0) / 3)) * 3, xe = Math.min(x0 + w, cb), mid = r.y + r.h / 2; ctx.beginPath();
     for (let x = xs; x < xe; x += 3) {
       const st = a.in + ((x - x0) / S.pps) * (a.speed || 1), i = Math.floor(st * 50), v = pk[i] || 0;
       let g = a.vol; if (a.fadeIn && (x - x0) / S.pps < a.fadeIn) g *= ((x - x0) / S.pps) / a.fadeIn; const rem = (x0 + w - x) / S.pps; if (a.fadeOut && rem < a.fadeOut) g *= rem / a.fadeOut;
@@ -182,7 +189,33 @@ function drawAudio(r, x0, w) {
     ctx.fill();
   }
   ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  tag('♪ ' + (a.name || 'Audio'), x0, w, r.y + 3, '#eafff4', 'rgba(8,48,34,.8)'); ctx.restore();
+  tag(a.name || 'Audio', x0, w, r.y + 3, '#fff', 'rgba(20,52,45,.86)'); ctx.restore();
+}
+
+// ---------- cambiar el orden ----------
+// Al mantener pulsado un clip, todos se encogen a la misma medida y se recoloca arrastrando
+const CELL = 60;
+function startOrder(r, x) {
+  const L = S.project.main, i = L.findIndex((c) => c.id === r.id), base = x - (i + 0.5) * CELL, L0 = layoutMain();
+  G = { mode: 'order', id: r.id, i, to: i, x, base, lo: Math.min(base, vw - L.length * CELL - 30), hi: Math.max(base, 30), pos: new Map(L0.map((e) => [e.c.id, V((e.start + e.end) / 2) - CELL / 2])) };
+  sc.style.overflowX = 'hidden'; if (S.playing) pause(); navigator.vibrate?.(12); draw();
+}
+function paintOrder() {
+  const g = G, L = S.project.main, off = sl - ox; let i = 0;
+  const v = g.x < 44 ? 5 : g.x > vw - 44 ? -5 : 0; if (v) g.base = clamp(g.base + v, g.lo, g.hi); // junto a los bordes, la fila avanza sola
+  g.to = clamp(Math.round((g.x - g.base) / CELL - 0.5), 0, L.length - 1);
+  const cell = (c, x, s) => {
+    const th = S.media.get(c.mid)?.thumbImgs, at = c.kind === 'image' ? 0 : (c.in + c.out) / 2, im = th?.length && th.reduce((b, q) => (Math.abs(q.t - at) < Math.abs(b.t - at) ? q : b)).img, bx = x + off + (CELL - s) / 2, y = MAIN_Y + (MAIN_H - s) / 2;
+    ctx.save(); rr(bx, y, s, s, 10); ctx.fillStyle = UI.clip; ctx.fill(); ctx.clip();
+    if (im?.naturalWidth) { const k = Math.max(s / im.naturalWidth, s / im.naturalHeight), w = im.naturalWidth * k, h = im.naturalHeight * k; ctx.drawImage(im, bx + (s - w) / 2, y + (s - h) / 2, w, h); } ctx.restore(); return [bx, y, s];
+  };
+  for (const c of L) if (c.id !== g.id) { const x = g.base + (i >= g.to ? i + 1 : i) * CELL, q = lerp(g.pos.get(c.id) ?? x, x, 0.28); g.pos.set(c.id, q); cell(c, q, 50); i++; }
+  const me = L.find((c) => c.id === g.id); if (me) { const [x, y, s] = cell(me, g.x - CELL / 2, 60); ctx.strokeStyle = UI.acc; ctx.lineWidth = 2; rr(x, y, s, s, 10); ctx.stroke(); }
+  if (!raf) raf = requestAnimationFrame(paint);
+}
+function endOrder() {
+  const g = G, L = S.project.main; if (g.to === g.i) return; touch(); const [c] = L.splice(g.i, 1); L.splice(g.to, 0, c); G = null; changed();
+  const e = layoutMain().find((q) => q.c.id === c.id); select({ k: 'main', id: c.id }); if (e) seek(e.start + 0.01);
 }
 
 // ---------- gestos ----------
@@ -202,20 +235,21 @@ function hit(x, y) {
 let G = null; // gesto activo
 function local(ev) { const b = wrap.getBoundingClientRect(); return { x: ev.clientX - b.left, y: ev.clientY - b.top }; }
 const copy = (o) => JSON.parse(JSON.stringify(o));
-// Tocar elige, arrastrar desplaza la línea de tiempo y los tiradores recortan. Para mover un texto o un audio: mantener
-// pulsado y arrastrar (o arrastrarlo directamente si ya está elegido y cabe en pantalla; con ratón, siempre que esté elegido).
+// Tocar elige, arrastrar desplaza la línea de tiempo y los tiradores recortan. Mantener pulsado y arrastrar mueve un texto o un
+// audio (también directamente, si ya está elegido y cabe en pantalla) o cambia un clip de sitio.
 function begin(x, y, mouse) {
   const hh = hit(x, y);
   if (hh && hh.type === 'handle') { G = { mode: 'trim', side: hh.side, r: hh.r, x0: x, orig: copy(hh.r.item) }; return true; }
   const r = hh && hh.type === 'item' && hh.r.k !== 'main' ? hh.r : null;
   if (r && S.sel && r.id === S.sel.id && (mouse || (r.t1 - r.t0) * S.pps < vw * 0.6)) { G = { mode: 'move', r, x0: x, orig: copy(r.item) }; return true; }
-  const g = (G = { mode: 'tap', x0: x, y0: y, moved: false });
+  const g = (G = { mode: 'tap', x0: x, y0: y, moved: false }), clip = hh && hh.type === 'item' && !r && S.project.main.length > 1 ? hh.r : null;
+  if (clip) g.wait = setTimeout(() => { if (G === g && !g.moved) startOrder(clip, g.x0); }, 330);
   if (r) g.wait = setTimeout(() => { if (G !== g || g.moved) return; if (!S.sel || S.sel.id !== r.id) select({ k: r.k, id: r.id }); G = { mode: 'move', r, x0: x, orig: copy(r.item) }; sc.style.overflowX = 'hidden'; navigator.vibrate?.(12); draw(); }, 330);
   return false;
 }
 function start() { if (G.on) return; G.on = true; S.grab = true; if (S.playing) pause(); touch(); } // hasta que no se mueve de verdad, no hay cambio que deshacer
 function drop() { // fin de un gesto: todo vuelve a su sitio
-  const g = G; if (!g) return; G = null; clearTimeout(g.wait); sc.style.overflowX = '';
+  const g = G; sc.style.overflowX = ''; if (!g) return draw(); G = null; clearTimeout(g.wait); sc.style.overflowX = '';
   if (g.on) { S.grab = false; const d = gx / S.pps; gx = 0; peek(null); updateSpacer(); seek(S.t - d); }
   draw();
 }
@@ -225,6 +259,7 @@ function snapT(t, ignoreId, main = false) { // imán con el cabezal y con los bo
   return best;
 }
 function moveTo(x) {
+  if (G && G.mode === 'order') { G.x = x; return; }
   if (!G || (G.mode !== 'trim' && G.mode !== 'move')) return;
   if (!G.on && Math.abs(x - G.x0) < 3) return; start();
   let dt = (x - G.x0) / S.pps; const it = G.r.item, o = G.orig, rec = S.media.get(it.mid), k = G.r.k, len = G.r.t1 - G.r.t0;
@@ -257,7 +292,7 @@ function end(x, y) {
     else if (hh.type === 'item') select({ k: hh.r.k, id: hh.r.id });
     else if (hh.type === 'tr') TL.onTapTransition && TL.onTapTransition(hh.i);
     else if (hh.type === 'add') TL.onTapAdd && TL.onTapAdd();
-  }
+  } else if (G.mode === 'order') { G.x = x; endOrder(); }
   drop();
 }
 let pinch = null;

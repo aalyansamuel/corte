@@ -34,7 +34,7 @@ export function releaseMedia(keep = new Set()) {
     if (keep.has(id) || rec._saving) continue;
     if (rec.url) URL.revokeObjectURL(rec.url); rec._ab = rec._abP = rec.thumbImgs = null; S.media.delete(id);
   }
-  for (const k of [...imgCache.keys()]) if (!S.media.has(k.split(':')[0])) imgCache.delete(k);
+  for (const k of [...imgCache.keys()]) if (!S.media.has(k.split(':')[0])) freeImage(k);
 }
 let fullWarned = false;
 // guarda en segundo plano y en orden: la edición no espera a que un vídeo de cientos de MB se copie al almacén
@@ -52,6 +52,7 @@ function persist(rec, withBlob = false) {
   const mine = (rec._saving = (rec._saving || Promise.resolve()).then(write).then(() => { if (rec._saving === mine) rec._saving = null; }));
   return mine;
 }
+export const addMeta = (rec, meta) => { rec.meta = { ...rec.meta, ...meta }; return persist(rec); };
 // borra del almacén los archivos que ya no usa ningún proyecto (clips eliminados, importaciones descartadas)
 export async function sweepMedia(inUse) {
   try {
@@ -100,16 +101,17 @@ const PREV = 1600; // lado mayor de las fotos en la vista previa
 // una sola decodificación de la foto: de ella salen la copia de vista previa y la miniatura
 async function probeImage(rec) {
   const img = await loadImgEl(rec.url); rec.w = img.naturalWidth; rec.h = img.naturalHeight; rec.dur = 0;
-  const pv = shrink(img, rec.w, rec.h, PREV), key = rec.id + ':' + PREV, p = Promise.resolve(pv); p._v = pv; imgCache.set(key, p);
-  const th = thumbCanvas(pv, pv.width, pv.height);
-  rec.opaque = /jpe?g|heic|heif/i.test(rec.type) || isOpaque(th);
-  rec.thumbs = [{ t: 0, url: th.toDataURL('image/jpeg', 0.72) }]; rec.thumbImgs = [{ t: 0, img: asImg(th) }];
+  const pv = shrink(img, rec.w, rec.h, PREV), key = rec.id + ':' + PREV, p = Promise.resolve(pv); p._v = pv; imgCache.set(key, p); trimImages();
+  letGo(img); const th = thumbCanvas(pv, pv.width, pv.height);
+  rec.opaque = !rec.meta?.cutOf && (/jpe?g|heic|heif/i.test(rec.type) || isOpaque(th));
+  rec.thumbs = [{ t: 0, url: rec.opaque ? th.toDataURL('image/jpeg', 0.72) : th.toDataURL() }]; rec.thumbImgs = [{ t: 0, img: asImg(th) }];
 }
 function shrink(img, w, h, maxSide) {
   const r = Math.min(1, maxSide / Math.max(w, h)), c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w * r)); c.height = Math.max(1, Math.round(h * r));
   const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height); return c;
 }
 function isOpaque(c) { try { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4) if (d[i] < 255) return false; return true; } catch { return false; } }
+const letGo = (img) => { img.onload = img.onerror = null; img.removeAttribute('src'); }; // la foto a tamaño completo (50 MB o más ya descodificada) no se queda en memoria
 function loadImgEl(url) {
   return new Promise((res, rej) => { const i = new Image(); i.decoding = 'async'; i.onload = () => res(i); i.onerror = () => rej(new Error('imagen no compatible')); i.src = url; });
 }
@@ -249,17 +251,22 @@ export function computePeaks(rec) {
 }
 
 // ---------- imágenes a la resolución que haga falta ----------
+// Las que se están usando se quedan listas; las demás se sueltan y se vuelven a preparar cuando hagan falta. Así un proyecto
+// con muchas fotos no agota la memoria del móvil (cada una ocupa unos 8 MB)
+const KEEP = 12; let held = false;
+const freeImage = (k) => { const p = imgCache.get(k); imgCache.delete(k); if (p?._v) p._v.width = p._v.height = 0; }; // en iPhone, la memoria de un canvas no se libera hasta vaciarlo
+function trimImages() { if (held) return; const big = [...imgCache.keys()].filter((k) => +k.split(':')[1] > 600); for (const k of big.slice(0, -KEEP)) if (imgCache.get(k)._v) freeImage(k); }
+export function holdImages(on) { held = on; if (!on) trimImages(); } // al exportar manda el exportador
+const fresh = (k, p) => { imgCache.delete(k); imgCache.set(k, p); }; // la usada más recientemente, al final
 export function getImage(mid, maxSide = PREV) {
-  const key = mid + ':' + maxSide;
-  if (!imgCache.has(key)) {
-    const p = (async () => { const rec = S.media.get(mid), img = await loadImgEl(rec.url); return (p._v = shrink(img, img.naturalWidth, img.naturalHeight, maxSide)); })();
-    p.catch(() => imgCache.delete(key)); imgCache.set(key, p);
-  }
-  return imgCache.get(key);
+  const key = mid + ':' + maxSide, old = imgCache.get(key); if (old) { fresh(key, old); return old; }
+  const p = (async () => { const rec = S.media.get(mid), img = await loadImgEl(rec.url); p._v = shrink(img, img.naturalWidth, img.naturalHeight, maxSide); letGo(img); trimImages(); return p._v; })();
+  p.catch(() => imgCache.delete(key)); imgCache.set(key, p); return p;
 }
-export function imageNow(mid, maxSide = 1600) { const p = imgCache.get(mid + ':' + maxSide); return p && p._v; }
+let lastKey = '';
+export function imageNow(mid, maxSide = 1600) { const key = mid + ':' + maxSide, p = imgCache.get(key), v = p && p._v; if (v && key !== lastKey) { lastKey = key; fresh(key, p); } return v; }
 export const warmImage = (mid, maxSide = PREV) => getImage(mid, maxSide);
-export function dropImages(sizes) { for (const k of [...imgCache.keys()]) if (sizes.includes(+k.split(':')[1])) imgCache.delete(k); }
+export const dropImage = (mid, side) => freeImage(mid + ':' + side);
 
 // ---------- congelar fotograma ----------
 export async function grabFrame(rec, t) {

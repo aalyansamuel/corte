@@ -82,8 +82,8 @@ export const previewSource = {
   frame(c) {
     if (c.kind === 'image') {
       const im = imageNow(c.mid, 1600);
-      if (!im) { warmImage(c.mid, 1600).then(requestDraw).catch(() => {}); const rec = S.media.get(c.mid); const t = rec && rec.thumbImgs && rec.thumbImgs[0]; return t && t.img.naturalWidth ? { el: t.img, w: t.img.naturalWidth, h: t.img.naturalHeight } : null; }
-      const r = S.media.get(c.mid); return { el: im, w: im.width, h: im.height, still: c.mid, opaque: r.opaque ?? /jpe?g|heic|heif/i.test(r.type) };
+      if (!im) { warmImage(c.mid, 1600).then(requestDraw).catch(() => {}); const rec = S.media.get(c.mid); const t = rec && rec.thumbImgs && rec.thumbImgs[0]; return t && t.img.naturalWidth ? { el: t.img, w: t.img.naturalWidth, h: t.img.naturalHeight, orig: c.orig } : null; }
+      const r = S.media.get(c.mid); return { el: im, w: im.width, h: im.height, still: c.mid, orig: c.orig, opaque: r.opaque ?? /jpe?g|heic|heif/i.test(r.type) };
     }
     const r = S.media.get(c.mid); if (r?.blind) return blindFrame(r);
     const v = els.get(c.id) || el(c);
@@ -91,6 +91,7 @@ export const previewSource = {
     return thumbFallback(c, wantAt.get(c.id) ?? c.in);
   },
   img(mid) { const im = imageNow(mid, 600); if (!im) warmImage(mid, 600).then(requestDraw).catch(() => {}); return im; },
+  back(mid) { const im = imageNow(mid, 1600); if (!im) warmImage(mid, 1600).then(requestDraw).catch(() => {}); return im; }, // foto elegida como fondo
 };
 
 export function syncVideos(t, playing, L = S.project && layoutMain()) {
@@ -117,6 +118,7 @@ export function syncVideos(t, playing, L = S.project && layoutMain()) {
   if (playing && now - aheadAt > 200) { // deja preparado el siguiente clip
     aheadAt = now;
     for (const { c } of [...visualsAt(t + 0.7, L), ...visualsAt(t + 1.4, L)]) {
+      if (c.kind === 'image' && !imageNow(c.mid)) warmImage(c.mid).catch(() => {}); // y la siguiente foto
       if (c.kind !== 'video' || keep.has(c.id) || S.media.get(c.mid)?.blind) continue;
       if (act.some(({ c: a }) => a.mid === c.mid && a.speed === c.speed && Math.abs(a.out - c.in) < 0.04)) continue; // corte continuo: sigue el mismo reproductor
       const v = el(c, keep); keep.add(c.id); if (!v) continue; v._next = c.id;
