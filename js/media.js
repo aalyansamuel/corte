@@ -5,7 +5,7 @@ import { S, uid, db, bus, ac, idle } from './core.js';
 const MB_URL = '../vendor/mediabunny.min.mjs';
 export let MB = null;
 let mbP = null;
-export const loadMB = () => (mbP ||= import(MB_URL).then((m) => (MB = m)).catch((e) => { console.error('No se pudo cargar Mediabunny', e); return null; }));
+export const loadMB = () => (mbP ||= import(MB_URL).then((m) => (MB = m)).catch((e) => { console.error('No se pudo cargar Mediabunny', e); mbP = null; return null; })); // si falla (sin red), se reintenta la próxima vez
 const imgCache = new Map(); // «id:lado» -> promesa con ._v al terminar
 const KIND = (f) => {
   const t = (f.type || '').toLowerCase(), n = (f.name || '').toLowerCase();
@@ -36,43 +36,65 @@ export function releaseMedia(keep = new Set()) {
   }
   for (const k of [...imgCache.keys()]) if (!S.media.has(k.split(':')[0])) imgCache.delete(k);
 }
+let fullWarned = false;
 // guarda en segundo plano y en orden: la edición no espera a que un vídeo de cientos de MB se copie al almacén
 function persist(rec, withBlob = false) {
   const write = async () => {
-    const { url, thumbImgs, _ab, _abP, _saving, blob, ...store } = rec;
+    const { url, thumbImgs, _ab, _abP, _saving, _note, unsaved, blob, ...store } = rec;
     try {
       if (withBlob) try { await db.put('blob', blob, rec.id); } catch (e) { if (blob.size > 150e6) throw e; await db.put('blob', await blob.arrayBuffer(), rec.id); }
       await db.put('media', store);
-    } catch (e) { console.warn('media no guardado', e); }
+    } catch (e) {
+      console.warn('media no guardado', e); rec.unsaved = true;
+      if (!fullWarned) { fullWarned = true; bus.emit('toast', 'No queda espacio en este navegador para guardar los archivos del proyecto: expórtalo antes de cerrar la app.', 8000); }
+    }
   };
   const mine = (rec._saving = (rec._saving || Promise.resolve()).then(write).then(() => { if (rec._saving === mine) rec._saving = null; }));
   return mine;
 }
+// borra del almacén los archivos que ya no usa ningún proyecto (clips eliminados, importaciones descartadas)
+export async function sweepMedia(inUse) {
+  try {
+    const keys = await db.keys('media'), blobs = await db.keys('blob'), keep = await inUse(); // en este orden: lo que se importe mientras tanto no se toca
+    for (const k of [...keep]) { const art = (await db.get('media', k))?.meta?.artMid; if (art) keep.add(art); } // portadas de las canciones
+    for (const k of new Set([...keys, ...blobs])) {
+      if (S.project) return; if (keep.has(k) || S.media.has(k)) continue;
+      const r = await db.get('media', k); if (r?.at && Date.now() - r.at < 600e3) continue;
+      await db.del('media', k); await db.del('blob', k);
+    }
+  } catch (e) { console.warn(e); }
+}
 export const savingMedia = () => Promise.all([...S.media.values()].map((r) => r._saving));
 
 // ---------- sondeo ----------
+const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
+const openInput = (rec) => new MB.Input({ source: new MB.BlobSource(rec.blob), formats: MB.ALL_FORMATS });
 async function probeVideo(rec) {
+  let known = false;
   try {
-    const input = new MB.Input({ source: new MB.BlobSource(rec.blob), formats: MB.ALL_FORMATS });
-    const vt = await input.getPrimaryVideoTrack();
+    const input = openInput(rec), vt = await input.getPrimaryVideoTrack(), at = await input.getPrimaryAudioTrack();
     if (vt) {
       rec.w = vt.displayWidth; rec.h = vt.displayHeight; rec.codec = vt.codec || '';
       rec.dur = await input.computeDuration();
       try { rec.hdr = await vt.hasHighDynamicRange(); } catch {}
       try { const fr = await vt.computeFrameRateMetrics(); rec.fps = Math.round(fr.bestGuessFrameRate * 100) / 100; } catch {}
       try { rec.decodable = await vt.canDecode(); } catch { rec.decodable = false; }
-      const at = await input.getPrimaryAudioTrack(); rec.hasAudio = !!at;
-      rec.bitrate = rec.dur ? Math.round((rec.blob.size * 8) / rec.dur) : 0;
-      input.dispose?.();
-      if (rec.w && rec.dur) return;
-    }
+      rec.hasAudio = !!at; rec.bitrate = rec.dur ? Math.round((rec.blob.size * 8) / rec.dur) : 0;
+      known = !!(rec.w && rec.dur);
+    } else if (at) { rec.kind = 'audio'; rec.hasAudio = true; } // un .mp4 o .mov que solo lleva sonido
+    input.dispose?.();
+    if (rec.kind === 'audio' || (known && rec.decodable)) return;
   } catch (e) { console.warn('mediabunny no pudo leer', e); }
-  // alternativa: reproductor del navegador
-  await new Promise((res, rej) => {
-    const v = document.createElement('video'); v.muted = true; v.preload = 'metadata'; v.src = rec.url;
-    v.onloadedmetadata = () => { rec.w = v.videoWidth; rec.h = v.videoHeight; rec.dur = v.duration; rec.hasAudio = true; rec.decodable = false; res(); };
-    v.onerror = () => rej(new Error('Formato de vídeo no compatible'));
-  });
+  // el descodificador directo no puede con él: ¿lo abre el reproductor del navegador?
+  const v = document.createElement('video'), why = 'formato de vídeo no compatible';
+  v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = rec.url; document.getElementById('vhost').append(v);
+  try {
+    await withTimeout(new Promise((res, rej) => { v.onloadeddata = v.oncanplay = res; v.onloadedmetadata = () => setTimeout(res, 2500); v.onerror = () => rej(new Error(why)); }), 12000, why);
+    if (!v.videoWidth) throw new Error(why);
+    if (!known) { if (!isFinite(v.duration)) throw new Error('no se puede saber cuánto dura'); rec.w = v.videoWidth; rec.h = v.videoHeight; rec.dur = v.duration; rec.hasAudio = true; }
+  } catch (e) {
+    if (!known) throw e; rec.blind = true; // se conoce el archivo, pero este navegador no puede enseñar sus imágenes (HEVC en algunos ordenadores)
+  } finally { rec.decodable = false; v.onerror = null; v.removeAttribute('src'); v.load(); v.remove(); }
 }
 const PREV = 1600; // lado mayor de las fotos en la vista previa
 // una sola decodificación de la foto: de ella salen la copia de vista previa y la miniatura
@@ -89,19 +111,21 @@ function shrink(img, w, h, maxSide) {
 }
 function isOpaque(c) { try { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4) if (d[i] < 255) return false; return true; } catch { return false; } }
 function loadImgEl(url) {
-  return new Promise((res, rej) => { const i = new Image(); i.decoding = 'async'; i.onload = () => res(i); i.onerror = () => rej(new Error('Imagen no compatible')); i.src = url; });
+  return new Promise((res, rej) => { const i = new Image(); i.decoding = 'async'; i.onload = () => res(i); i.onerror = () => rej(new Error('imagen no compatible')); i.src = url; });
 }
 
 // ---------- importación ----------
 let askedPersist = false;
 export async function importBlob(blob, { name, kind, src = 'file', meta = null } = {}) {
   kind ||= KIND({ type: blob.type, name: name || '' });
-  if (!kind) throw new Error('Tipo de archivo no compatible');
-  const rec = { id: uid(), kind, name: name || (kind === 'audio' ? 'Audio' : kind === 'image' ? 'Foto' : 'Vídeo'), type: blob.type, size: blob.size, blob, src, meta, thumbs: [] };
+  if (!kind) throw new Error('tipo de archivo no compatible');
+  const rec = { id: uid(), at: Date.now(), kind, name: name || (kind === 'audio' ? 'Audio' : kind === 'image' ? 'Foto' : 'Vídeo'), type: blob.type, size: blob.size, blob, src, meta, thumbs: [] };
   runtime(rec);
-  if (kind === 'video') { await loadMB(); await probeVideo(rec); }
-  else if (kind === 'image') await probeImage(rec);
-  else { const ab = await getAudioBuffer(rec); if (!ab) throw new Error('No se pudo leer el audio'); rec.dur = ab.duration; }
+  try {
+    if (kind === 'video') { await loadMB(); await probeVideo(rec); kind = rec.kind; }
+    else if (kind === 'image') await probeImage(rec).catch((e) => { throw /\.hei[cf]$/i.test(name || '') || /hei[cf]/.test(blob.type) ? new Error('este navegador no abre fotos HEIC. Ábrela desde el iPhone o pásala a JPG') : e; });
+    if (kind === 'audio') { const ab = await getAudioBuffer(rec); if (!ab) throw new Error('no se pudo leer el audio'); rec.dur = ab.duration; }
+  } catch (e) { URL.revokeObjectURL(rec.url); throw e; }
   S.media.set(rec.id, rec);
   if (kind === 'audio') computePeaks(rec);
   persist(rec, true);
@@ -120,11 +144,13 @@ export async function importFiles(files) {
       catch (e) { console.error(e); bus.emit('toast', `No se pudo importar ${f.name || 'el archivo'}: ${e.message}`); }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(lanes, list.length) }, run)); return out.filter(Boolean);
+  await Promise.all(Array.from({ length: Math.min(lanes, list.length) }, run));
+  if (out.some((r) => r?.blind)) bus.emit('toast', 'Este navegador no puede mostrar vídeos HEVC (el formato del iPhone). Puedes ponerle una canción y exportarlo con «Copia directa», o editarlo desde el iPhone.');
+  return out.filter(Boolean);
 }
 async function backgroundWork(rec) {
   const audio = rec.hasAudio ? getAudioBuffer(rec).then(() => { computePeaks(rec); bus.emit('media', rec.id); }).catch((e) => console.warn(e)) : null;
-  try { await videoThumbs(rec); } catch (e) { console.warn(e); }
+  if (!rec.blind) try { await videoThumbs(rec); } catch (e) { console.warn(e); }
   bus.emit('media', rec.id); await audio; persist(rec);
 }
 
@@ -162,7 +188,7 @@ async function videoThumbs(rec) {
   if (!out.length) {
     const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = rec.url;
     document.getElementById('vhost').append(v);
-    await new Promise((r) => (v.readyState >= 1 ? r() : (v.onloadedmetadata = r)));
+    await withTimeout(new Promise((r, j) => { if (v.readyState >= 1) return r(); v.onloadedmetadata = r; v.onerror = () => j(new Error('sin miniaturas')); }), 10000, 'sin miniaturas').catch((e) => { v.remove(); throw e; });
     for (const t of times.slice(0, 16)) { await seekEl(v, t); out.push({ t, img: thumbCanvas(v, v.videoWidth, v.videoHeight) }); if (out.length % 4 === 1) show(); }
     v.removeAttribute('src'); v.load(); v.remove();
   }
@@ -249,7 +275,7 @@ export async function grabFrame(rec, t) {
   }
   if (!canvas) {
     const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.src = rec.url; document.getElementById('vhost').append(v);
-    await new Promise((r) => (v.onloadeddata = r)); await seekEl(v, t);
+    await withTimeout(new Promise((r, j) => { v.onloadeddata = r; v.onerror = () => j(new Error('no se pudo leer el vídeo')); }), 10000, 'no se pudo leer el vídeo').catch((e) => { v.remove(); throw e; }); await seekEl(v, t);
     canvas = document.createElement('canvas'); canvas.width = v.videoWidth; canvas.height = v.videoHeight; canvas.getContext('2d').drawImage(v, 0, 0);
     v.remove();
   }

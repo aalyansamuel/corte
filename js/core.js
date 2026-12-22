@@ -1,6 +1,6 @@
 // Estado global, modelo del proyecto, historial, almacenamiento y utilidades de interfaz.
 // dentro de Claude (artefacto) la red, el micrófono y las descargas directas están limitados
-export const IN_CLAUDE = typeof window.claude?.use === 'function' || /claude/i.test(location.hostname);
+export const IN_CLAUDE = typeof window.claude?.use === 'function' || /(^|\.)(claude\.(ai|com)|claudeusercontent\.com)$/i.test(location.hostname);
 
 export const S = {
   project: null,        // proyecto abierto
@@ -10,6 +10,7 @@ export const S = {
   sel: null,            // { k: 'main'|'ovl'|'aud', id }
   pps: 64,              // píxeles por segundo en la línea de tiempo
   hist: [], fut: [],
+  grab: false,          // hay un gesto en curso en la línea de tiempo: nada se recoloca hasta soltar
 };
 
 // ---------- eventos ----------
@@ -49,11 +50,12 @@ export function icon(name) { const s = document.createElementNS(NS, 'svg'); s.se
 // ---------- audio compartido ----------
 let _ac = null, unlocked = false;
 export function ac() { if (!_ac) _ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); return _ac; }
+export function audioMode(type) { try { if (navigator.audioSession) { navigator.audioSession.type = type; return true; } } catch {} return false; }
 export function unlockAudio() {
   const c = ac();
   if (c.state !== 'running') c.resume().catch(() => {});
   if (unlocked) return; unlocked = true;
-  try { if (navigator.audioSession) { navigator.audioSession.type = 'playback'; return; } } catch {}
+  if (audioMode('playback')) return;
   try { // iPhone en modo silencio (iOS antiguos): un <audio> mudo activa la sesión de reproducción
     const n = 8000, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf), w = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
     w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
@@ -77,21 +79,22 @@ export function nearestRatio(w, h) {
 export function newProject() {
   const d = new Date();
   return { id: uid(), v: 1, name: 'Proyecto ' + d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }),
-    created: Date.now(), updated: Date.now(), ratio: '9:16', bg: { mode: 'blur', color: '#000000' }, main: [], ovl: [], aud: [],
+    created: Date.now(), updated: Date.now(), ratio: '9:16', clean: 1, bg: { mode: 'color', color: '#000000' }, main: [], ovl: [], aud: [],
     exp: { res: 1080, fps: 30, q: 'max', codec: 'avc', mbps: 0 } };
 }
 const baseVisual = () => ({ speed: 1, vol: 1, mute: false, fadeIn: 0, fadeOut: 0, x: 0, y: 0, scale: 1, rot: 0, flip: false, fit: 'contain', filter: 'none', fint: 1, adj: {}, kb: 0, anIn: 'none', anOut: 'none', anDur: 0.5, op: 1 });
 export function mkClip(m) {
   return { id: uid(), mid: m.id, kind: m.kind, in: 0, out: m.kind === 'video' ? m.dur : 3, ...baseVisual(), tr: { type: 'none', dur: 0.5 } };
 }
-export function mkOverlayMedia(m, start) { return { ...mkClip(m), type: 'media', start, scale: 0.55, fit: 'contain', anIn: 'fade', anOut: 'fade', anDur: 0.3 }; }
+// todo lo que se añade entra tal cual: sin animaciones, fundidos ni sombras hasta que se elijan
+export function mkOverlayMedia(m, start) { return { ...mkClip(m), type: 'media', start, scale: 0.55 }; }
 export function mkText(start, text = 'Escribe aquí') {
-  return { id: uid(), type: 'text', start, dur: 3, x: 0, y: 0, scale: 1, rot: 0, op: 1, anIn: 'fade', anOut: 'fade', anDur: 0.4,
+  return { id: uid(), type: 'text', start, dur: 3, x: 0, y: 0, scale: 1, rot: 0, op: 1, anIn: 'none', anOut: 'none', anDur: 0.4,
     text, font: 'Montserrat', weight: 800, italic: false, upper: false, size: 0.075, color: '#ffffff', align: 'center', spacing: 0,
-    stroke: 0, strokeColor: '#000000', bgMode: 'none', bgColor: '#000000', shadow: true };
+    stroke: 0, strokeColor: '#000000', bgMode: 'none', bgColor: '#000000', shadow: false, ph: true };
 }
-export function mkSticker(start, emoji) { return { id: uid(), type: 'sticker', start, dur: 3, x: 0, y: 0, scale: 1, rot: 0, op: 1, anIn: 'pop', anOut: 'fade', anDur: 0.35, emoji, size: 0.22 }; }
-export function mkSong(start, dur, meta) { return { id: uid(), type: 'song', start, dur, x: 0, y: 0.28, scale: 1, rot: 0, op: 1, anIn: 'pop', anOut: 'fade', anDur: 0.35, title: meta.title || 'Canción', artist: meta.artist || '', artMid: meta.artMid || null, style: 'card' }; }
+export function mkSticker(start, emoji) { return { id: uid(), type: 'sticker', start, dur: 3, x: 0, y: 0, scale: 1, rot: 0, op: 1, anIn: 'none', anOut: 'none', anDur: 0.35, emoji, size: 0.22 }; }
+export function mkSong(start, dur, meta) { return { id: uid(), type: 'song', start, dur, x: 0, y: 0.28, scale: 1, rot: 0, op: 1, anIn: 'none', anOut: 'none', anDur: 0.35, title: meta.title || 'Canción', artist: meta.artist || '', artMid: meta.artMid || null, style: 'card' }; }
 export function mkAudio(m, start) { return { id: uid(), mid: m.id, start, in: 0, dur: m.dur, speed: 1, vol: 1, fadeIn: 0, fadeOut: 0, name: m.name, src: m.src || 'file' }; }
 
 export const clipDur = (c) => Math.max(0.05, (c.out - c.in) / (c.kind === 'image' ? 1 : c.speed || 1));
@@ -147,14 +150,25 @@ export function findSel(sel = S.sel) {
 export function select(sel) { S.sel = sel && findSel(sel) ? sel : null; bus.emit('select'); }
 
 // ---------- historial ----------
-let pending = false, pendT = 0;
-export function touch() {
-  if (!pending) { S.hist.push(JSON.stringify(S.project)); if (S.hist.length > 80) S.hist.shift(); S.fut.length = 0; pending = true; }
-  clearTimeout(pendT); pendT = setTimeout(() => (pending = false), 450);
+// Cada acción es un paso. Con `tag`, los cambios seguidos del mismo tipo (escribir, mover un deslizador) cuentan como uno solo.
+let tagWas = null, tagAt = 0;
+const snap = () => JSON.stringify(S.project, (k, v) => (k === 'updated' || k === 'thumb' || k === 'kept' ? undefined : v));
+export function touch(tag = null) {
+  if (!S.project) return; const n = performance.now(), same = tag && tag === tagWas && n - tagAt < 700; tagWas = tag; tagAt = n; if (same) return;
+  S.hist.push(snap()); if (S.hist.length > 80) S.hist.shift(); S.fut.length = 0;
 }
-function restore(json) { S.project = JSON.parse(json); if (S.sel && !findSel(S.sel)) S.sel = null; changed(); bus.emit('select'); }
-export function undo() { if (!S.hist.length) return; pending = false; S.fut.push(JSON.stringify(S.project)); restore(S.hist.pop()); }
-export function redo() { if (!S.fut.length) return; pending = false; S.hist.push(JSON.stringify(S.project)); restore(S.fut.pop()); }
+function restore(json) {
+  const { thumb, kept, id } = S.project, p = JSON.parse(json); if (p.id !== id) return;
+  Object.assign(p, { thumb, kept }); S.project = p; if (S.sel && !findSel(S.sel)) S.sel = null; changed(); bus.emit('select');
+}
+export const isBlank = (o) => o.type === 'text' && (o.ph || !o.text.trim());
+const noBlanks = (j) => { if (!j || !j.includes('"type":"text"')) return j; const p = JSON.parse(j); p.ovl = p.ovl.filter((o) => !isBlank(o)); return JSON.stringify(p); }; // al deshacer no reaparecen textos sin escribir
+function travel(from, to) { // los pasos que no llegaron a cambiar nada se saltan
+  const now = snap(); let j; tagWas = null; do j = noBlanks(from.pop()); while (j === now);
+  if (j) { to.push(now); restore(j); } else bus.emit('change');
+}
+export const undo = () => S.project && S.hist.length && travel(S.hist, S.fut);
+export const redo = () => S.project && S.fut.length && travel(S.fut, S.hist);
 const saveSoon = debounce(() => saveProject(S.project), 700);
 export function changed() { if (!S.project) return; S.project.updated = Date.now(); bus.emit('change'); saveSoon(); }
 
@@ -165,12 +179,13 @@ function idb() {
     if (!('indexedDB' in window)) return rej(new Error('sin IndexedDB'));
     const r = indexedDB.open('corte', 2);
     r.onupgradeneeded = () => { const d = r.result; for (const n of ['proj', 'media']) if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: 'id' }); if (!d.objectStoreNames.contains('blob')) d.createObjectStore('blob'); };
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
-  }));
+    r.onsuccess = () => { const d = r.result; d.onclose = () => (dbp = null); d.onversionchange = () => { d.close(); dbp = null; }; res(d); }; r.onerror = () => rej(r.error);
+  }).catch((e) => { dbp = null; throw e; }));
 }
-async function op(store, mode, fn) {
+async function op(store, mode, fn, again = true) {
   const d = await idb();
-  return new Promise((res, rej) => { const tx = d.transaction(store, mode); const r = fn(tx.objectStore(store)); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); });
+  try { return await new Promise((res, rej) => { const tx = d.transaction(store, mode); const r = fn(tx.objectStore(store)); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('Operación cancelada')); }); }
+  catch (e) { if (!again || !/InvalidState|Unknown/.test(e?.name || '')) throw e; dbp = null; return op(store, mode, fn, false); } // Safari pierde a veces la conexión tras un rato en segundo plano
 }
 export const db = {
   put: (s, v, k) => op(s, 'readwrite', (o) => (k === undefined ? o.put(v) : o.put(v, k))),
@@ -180,8 +195,9 @@ export const db = {
   del: (s, k) => op(s, 'readwrite', (o) => o.delete(k)),
 };
 let saveWarned = false;
+export const isEmpty = (p) => !p.main.length && !p.ovl.length && !p.aud.length;
 export async function saveProject(p) {
-  if (!p) return;
+  if (!p || (isEmpty(p) && !p.kept)) return; p.kept = true; // un proyecto al que no se llegó a añadir nada no se guarda
   try { await db.put('proj', { id: p.id, name: p.name, updated: p.updated, dur: projDur(p), thumb: p.thumb || null, data: p }); }
   catch (e) { if (!saveWarned) { saveWarned = true; toast('No se pudo guardar el borrador en este navegador'); } console.warn(e); }
 }
@@ -195,8 +211,10 @@ export function dialog({ title = '', text = '', input = null, buttons = [{ label
     const m = $('#modal'); $('#mT').textContent = title; $('#mP').textContent = text; const x = $('#mX'); x.innerHTML = '';
     let inp = null;
     if (input != null) { inp = h('input', { class: 'inp', value: input, maxlength: 80 }); x.append(inp); setTimeout(() => { inp.focus(); inp.select(); }, 60); }
-    const a = $('#mA'); a.innerHTML = '';
-    const done = (v) => { m.style.display = 'none'; res(inp ? (v ? inp.value.trim() : null) : v); };
+    const a = $('#mA'); a.innerHTML = ''; const no = buttons.find((b) => !b.value);
+    const key = (e) => { if (e.key === 'Escape' && no) done(no.value); };
+    const done = (v) => { m.style.display = 'none'; m.onclick = null; removeEventListener('keydown', key); res(inp ? (v ? inp.value.trim() : null) : v); };
+    addEventListener('keydown', key); m.onclick = (e) => { if (e.target === m && no) done(no.value); };
     for (const b of buttons) a.append(h('button', { class: 'btn sm' + (b.acc ? ' acc' : ''), style: b.danger ? { background: 'var(--red)', color: '#fff' } : null, onclick: () => done(b.value) }, b.label));
     if (inp) inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') done(true); });
     m.style.display = 'flex';

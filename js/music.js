@@ -1,5 +1,5 @@
 // Buscador de música estilo Instagram (Deezer, iTunes y música libre de Openverse) y selector de fragmento.
-import { S, h, icon, touch, changed, select, toast, fmt, fmtS, projDur, mkAudio, mkSong, ac, unlockAudio, clamp, sleep, IN_CLAUDE } from './core.js';
+import { S, bus, h, icon, touch, changed, select, toast, fmt, fmtS, projDur, mkAudio, mkSong, ac, unlockAudio, clamp, sleep, IN_CLAUDE } from './core.js';
 import { openSheet, closeSheet, seg, note, toggleRow } from './kit.js';
 import { importBlob, getAudioBuffer, computePeaks } from './media.js';
 
@@ -129,7 +129,7 @@ function stopPreview() { clearTimeout(warmT); pre.pause(); playing = null; onPla
 // ---------- hoja del buscador ----------
 const OV_TAGS = [['lofi', 'Lo-fi'], ['pop', 'Pop'], ['cinematic', 'Cinemático'], ['acoustic', 'Acústica'], ['electronic', 'Electrónica'], ['hip hop', 'Hip hop'], ['piano', 'Piano'], ['ambient', 'Ambiente'], ['happy', 'Alegre']];
 export function openMusic({ startAt = null, quick = false } = {}) {
-  let tab = IN_CLAUDE ? 'mine' : 'trend', query = '', freeQ = 'lofi', off = null;
+  let tab = IN_CLAUDE ? 'mine' : 'trend', query = '', freeQ = 'lofi', off = null, gone = false;
   openSheet('Música', (b) => {
     const inp = h('input', { class: 'inp', type: 'search', placeholder: 'Buscar canciones o artistas', enterkeyhint: 'search', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false' });
     const form = h('form', { style: { display: 'flex', gap: '8px', alignItems: 'center' }, onsubmit: (e) => { e.preventDefault(); inp.blur(); typed(true); } }, icon('search'), inp);
@@ -159,7 +159,7 @@ export function openMusic({ startAt = null, quick = false } = {}) {
       const r = e.target.closest('.song'); if (!r) return; const s = r._s, use = e.target.closest('.use');
       if (!use) return preview(s);
       if (use.disabled) return; stopPreview(); use.disabled = true; use.replaceChildren(h('i', { class: 'spin' }));
-      try { const m = await download(s, (p) => { if (s.len > 60) toast(`Descargando… ${Math.round(p * 100)} %`, 4000); }); toast('Lista', 700); openFragment(m, { startAt, quick }); }
+      try { const m = await download(s, (p) => { if (s.len > 60) toast(`Descargando… ${Math.round(p * 100)} %`, 4000); }); if (gone) return; toast('Lista', 700); openFragment(m, { startAt, quick }); }
       catch (err) { console.error(err); toast('No se pudo descargar esta canción'); }
       use.disabled = false; use.replaceChildren(icon('plus'));
     });
@@ -219,7 +219,7 @@ export function openMusic({ startAt = null, quick = false } = {}) {
     }, { root: b, rootMargin: '600px' });
     more.observe(end); off = () => { more.disconnect(); clearTimeout(typeT); req++; };
     show();
-  }, { full: true, onClose: () => { onPlay = null; stopPreview(); off?.(); } });
+  }, { full: true, onClose: () => { gone = true; onPlay = null; stopPreview(); off?.(); } });
 }
 export function pickAudioFile(startAt = null, quick = false) {
   const f = document.getElementById('fAudio'); f.value = '';
@@ -233,12 +233,14 @@ export function pickAudioFile(startAt = null, quick = false) {
 
 // ---------- selector de fragmento ----------
 export async function openFragment(m, { startAt = null, editId = null, quick = false } = {}) {
-  const ab = await getAudioBuffer(m); if (!ab) return toast('No se pudo leer el audio');
+  const pid = S.project?.id, ab = await getAudioBuffer(m); if (!pid || S.project?.id !== pid) return; if (!ab) return toast('No se pudo leer el audio');
   if (!m.peaks) computePeaks(m);
   const edit = editId && S.project.aud.find((a) => a.id === editId);
-  const total = ab.duration, projLen = projDur();
-  let len = edit ? edit.dur : clamp(projLen > 0.5 && !quick ? projLen : 15, 1, total), from = edit ? edit.in : clamp(total > 40 ? total * 0.3 : 0, 0, total - len);
-  let sticker = !edit && !!(m.meta?.online || m.meta?.artMid), src = null, raf = 0, t0 = 0;
+  const total = ab.duration, sp = edit?.speed || 1, T = projDur();
+  const start = edit ? edit.start : startAt != null ? startAt : S.project.aud.length && S.t < T - 0.5 ? S.t : 0; // la primera canción, desde el principio; las demás, en el cabezal
+  const projLen = Math.max(0, T - start) * sp; // lo que falta hasta el final del vídeo, medido en la canción
+  let len = edit ? Math.min(edit.dur * sp, total) : clamp(projLen > 0.5 && !quick ? projLen : 15, Math.min(1, total), total), from = clamp(edit ? edit.in : total > 40 ? total * 0.3 : 0, 0, total - len);
+  let sticker = false, src = null, raf = 0, t0 = 0;
   const stop = () => { try { src && src.stop(); } catch {} src = null; cancelAnimationFrame(raf); draw(); };
   const cv = h('canvas', { style: { width: '100%', height: '86px', display: 'block', touchAction: 'none', borderRadius: '12px', background: 'var(--s2)' } });
   const info = h('div', { class: 'note', style: { textAlign: 'center' } });
@@ -266,29 +268,31 @@ export async function openFragment(m, { startAt = null, editId = null, quick = f
   let drag = null;
   cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); stop(); drag = { x: e.clientX, from }; });
   cv.addEventListener('pointermove', (e) => { if (!drag) return; const sx = (w || 320) / total; from = clamp(drag.from + (e.clientX - drag.x) / sx, 0, Math.max(0, total - len)); draw(); });
-  cv.addEventListener('pointerup', () => { if (drag) { drag = null; play(); } });
+  cv.addEventListener('pointerup', () => { if (drag) { drag = null; play(); } }); cv.addEventListener('pointercancel', () => (drag = null));
+  const nudge = (d) => h('button', { class: 'btn sm', 'aria-label': d < 0 ? 'Empezar un poco antes' : 'Empezar un poco después', onclick: () => { from = clamp(from + d, 0, Math.max(0, total - len)); draw(); play(); } }, (d < 0 ? '−' : '+') + '0,1 s');
   openSheet('Elige el fragmento', (b) => {
     const art = m.meta?.artMid && S.media.get(m.meta.artMid);
     b.append(h('div', { class: 'it', style: { borderBottom: 0 } }, h('div', { class: 'art', style: { backgroundImage: art ? `url(${art.url})` : '' } }, art ? null : icon('music')), h('div', { class: 'tx' }, h('b', {}, m.meta?.title || m.name), h('span', {}, m.meta?.artist || fmt(total)))));
     const lens = [5, 10, 15, 30, 60].filter((v) => v < total - 0.05).map((v) => [v, v + ' s']);
-    if (projLen > 0.5 && !quick) lens.unshift([+projLen.toFixed(2), 'Vídeo']);
+    if (projLen > 0.5 && projLen < total - 0.05 && !quick) lens.unshift([+projLen.toFixed(3), 'Vídeo']);
     lens.push([+total.toFixed(2), 'Entera']);
     b.append(seg(lens, lens.find(([v]) => Math.abs(v - len) < 0.05)?.[0] ?? '', (v) => { len = Math.min(+v, total); from = clamp(from, 0, total - len); draw(); play(); }), cv, info,
       h('div', { style: { display: 'flex', gap: '8px', margin: '10px 0', flexWrap: 'wrap' } },
         h('button', { class: 'btn sm', onclick: () => (src ? stop() : play()) }, icon('play'), 'Escuchar'),
-        (m.meta?.online || m.meta?.artMid) && !edit ? toggleRow('Sticker de canción', () => sticker, (v) => (sticker = v)) : null),
+        nudge(-0.1), nudge(0.1), (m.meta?.online || m.meta?.artMid) && !edit ? toggleRow('Sticker de canción', () => sticker, (v) => (sticker = v), { undo: false }) : null),
       note('Arrastra la zona amarilla para elegir qué parte suena, como en Instagram.'),
       h('button', { class: 'btn acc', style: { width: '100%', marginTop: '6px' }, onclick: () => {
-        stop(); touch();
-        if (edit) { edit.in = from; edit.dur = len; }
+        stop(); if (S.project?.id !== pid) return closeSheet(); touch();
+        const now = edit && S.project.aud.find((a) => a.id === editId);
+        if (now) { now.in = from; now.dur = len / sp; }
         else {
-          const start = startAt != null ? startAt : S.project.aud.length ? S.t : 0;
-          const a = { ...mkAudio(m, start), in: from, dur: len, fadeOut: Math.min(1.2, len / 6), name: m.meta?.title || m.name };
+          const a = { ...mkAudio(m, start), in: from, dur: len, name: m.meta?.title || m.name };
           S.project.aud.push(a);
+          if (quick) { const ph = S.project.main.filter((c) => c.kind === 'image'); for (const c of ph) c.out = Math.max(0.5, len / S.project.main.length); } // «Foto + canción»: las fotos duran lo que la canción
           if (sticker) S.project.ovl.push(mkSong(start, Math.min(len, Math.max(projDur(), 1)), { ...m.meta }));
           select({ k: 'aud', id: a.id });
         }
-        changed(); closeSheet(); toast(edit ? 'Fragmento actualizado' : 'Canción añadida');
+        changed(); if (quick) bus.emit('fit'); closeSheet(); toast(edit ? 'Fragmento actualizado' : 'Canción añadida');
       } }, edit ? 'Guardar fragmento' : 'Usar este fragmento'));
     requestAnimationFrame(() => draw());
   }, { onClose: stop });

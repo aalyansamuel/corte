@@ -1,6 +1,6 @@
 // Service worker: la app se abre desde el móvil, sin esperar a la red (salvo la búsqueda de música online).
 // Al publicar cambios hay que subir el número de versión: así se descarga todo de nuevo una sola vez.
-const CACHE = 'corte-v2';
+const CACHE = 'corte-v3';
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'js/app.js', 'js/core.js', 'js/media.js', 'js/gl.js', 'js/render.js', 'js/player.js',
   'js/timeline.js', 'js/kit.js', 'js/panels.js', 'js/music.js', 'js/export.js', 'js/ui.js', 'vendor/mediabunny.min.mjs',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];

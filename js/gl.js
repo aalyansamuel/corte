@@ -2,11 +2,19 @@
 let gl = null, cv = null, prog = null, tex = null, U = {}, failed = false, scratch = null;
 
 const VS = `attribute vec2 p;varying vec2 uv;void main(){uv=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}`;
-const FS = `precision mediump float;varying vec2 uv;uniform sampler2D t;uniform vec2 px;
+// precisión alta: con la media, el iPhone calcula las coordenadas con 16 bits y las fotos grandes pierden definición al ponerles un filtro
+const FS = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 uv;uniform sampler2D t;uniform vec2 px;
 uniform float bri,con,sat,warm,tint,fade,gray,sep,vig,sh,hl,shp;
+vec3 near(vec2 d,vec3 c){vec4 v=texture2D(t,uv+d);return v.a>.01?v.rgb/v.a:c;}
 void main(){
- vec3 c=texture2D(t,uv).rgb;
- if(shp>0.){vec3 n=texture2D(t,uv+vec2(0.,px.y)).rgb+texture2D(t,uv-vec2(0.,px.y)).rgb+texture2D(t,uv+vec2(px.x,0.)).rgb+texture2D(t,uv-vec2(px.x,0.)).rgb;c+=shp*(c*4.-n)*.5;}
+ vec4 q=texture2D(t,uv);vec3 c=q.a>0.?q.rgb/q.a:q.rgb;
+ if(shp>0.){vec3 n=near(vec2(0.,px.y),c)+near(vec2(0.,-px.y),c)+near(vec2(px.x,0.),c)+near(vec2(-px.x,0.),c);c+=shp*(c*4.-n)*.5;}
  c=c*(1.+bri*.55)+bri*.03;
  float l=dot(c,vec3(.2126,.7152,.0722));
  c+=sh*.35*pow(1.-clamp(l,0.,1.),2.);
@@ -22,14 +30,14 @@ void main(){
  c=c*(1.-fade*.28)+fade*.13;
  float d=length((uv-.5)*vec2(1.25,1.));
  c*=1.-vig*.85*smoothstep(.32,.92,d);
- gl_FragColor=vec4(clamp(c,0.,1.),1.);
+ gl_FragColor=vec4(clamp(c,0.,1.)*q.a,q.a);
 }`;
 
 function init() {
   if (gl || failed) return gl;
   try {
     cv = document.createElement('canvas');
-    gl = cv.getContext('webgl', { preserveDrawingBuffer: true, premultipliedAlpha: false, antialias: false, alpha: false });
+    gl = cv.getContext('webgl', { preserveDrawingBuffer: true, premultipliedAlpha: true, antialias: false, alpha: true });
     if (!gl) throw new Error('sin WebGL');
     const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
     prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
@@ -50,8 +58,9 @@ export const ADJ_KEYS = ['bri', 'con', 'sat', 'warm', 'tint', 'sh', 'hl', 'fade'
 export function isNeutral(a) { for (const k of ADJ_KEYS) if (Math.abs(a[k] || 0) > 1e-3) return false; return true; }
 
 // Devuelve un canvas con la imagen corregida, o null si no hay WebGL.
-export function grade(src, w, h, a, maxSide = 4096) {
+export function grade(src, w, h, a, maxSide = 4096, opaque = false) {
   if (!init()) return null;
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !opaque); // conserva la transparencia de los PNG
   const r = Math.min(1, maxSide / Math.max(w, h)); w = Math.max(2, Math.round(w * r)); h = Math.max(2, Math.round(h * r));
   if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
   gl.viewport(0, 0, w, h);

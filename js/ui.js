@@ -1,10 +1,10 @@
 // Barra de herramientas contextual, acciones de edición, gestos sobre la vista previa y cabecera.
-import { S, bus, $, h, icon, touch, changed, select, findSel, layoutMain, activeMain, projDur, clipDur, ovDur, clamp, toast, promptDlg, confirmDlg, mkClip, mkOverlayMedia, mkAudio, uid, undo, redo, fmt, nearestRatio, busy } from './core.js';
+import { S, bus, $, h, icon, touch, changed, select, findSel, layoutMain, activeMain, projDur, mainEnd, ovDur, clamp, toast, promptDlg, mkClip, mkOverlayMedia, mkAudio, uid, undo, redo, fmt, nearestRatio, busy } from './core.js';
 import { openSheet, closeSheet, sheetOpen } from './kit.js';
 import * as P from './panels.js';
 import { boxOf, inBox } from './render.js';
-import { PV, play, pause, toggle, seek, requestDraw, previewSource, resizePreview } from './player.js';
-import { TL, fitZoom } from './timeline.js';
+import { PV, viewT, pause, toggle, seek, requestDraw, previewSource } from './player.js';
+import { TL, fitZoom, zoomBy } from './timeline.js';
 import { importFiles, grabFrame, loadMB } from './media.js';
 import { openMusic, openFragment, pickAudioFile } from './music.js';
 import { openExport } from './export.js';
@@ -16,10 +16,9 @@ export function initUI() {
   $('#bPlay').onclick = () => toggle();
   $('#bUndo').onclick = () => { pause(); undo(); };
   $('#bRedo').onclick = () => { pause(); redo(); };
-  $('#eExport').onclick = () => openExport();
-  $('#eRes').onclick = () => openExport();
+  $('#eExport').onclick = $('#eRes').onclick = () => S.project && openExport();
   $('#eBack').onclick = () => UI.onBack && UI.onBack();
-  $('#eName').onclick = async () => { const n = await promptDlg('Nombre del proyecto', S.project.name); if (n) { touch(); S.project.name = n; changed(); } };
+  $('#eName').onclick = async () => { if (!S.project) return; const n = await promptDlg('Nombre del proyecto', S.project.name); if (n && S.project) { touch(); S.project.name = n; changed(); } };
   $('#scrim').onclick = () => closeSheet();
   $('#shX').onclick = () => closeSheet();
   TL.onTapAdd = addMain; TL.onTapTransition = (i) => P.transitionPanel(i);
@@ -28,7 +27,7 @@ export function initUI() {
   bus.on('time', updateTime);
   bus.on('play', () => { const b = $('#bPlay'); b.innerHTML = ''; b.append(icon(S.playing ? 'pause' : 'play')); });
   bus.on('drawn', updateSelBox);
-  bus.on('toast', (m) => toast(m, 4000));
+  bus.on('toast', (m) => toast(m, 6500));
   initStageGestures(); initKeys();
 }
 export function updateHeader() {
@@ -73,7 +72,7 @@ export function renderTools() {
   const sl = bar.scrollLeft, same = lastSelId === (S.sel && S.sel.id); lastSelId = S.sel && S.sel.id; bar.innerHTML = '';
   const s = f; const list = !s ? rootTools() : s.k === 'main' ? mainTools(s.item) : s.k === 'ovl' ? ovlTools(s.item) : audTools(s.item);
   if (s) bar.append(h('button', { class: 'tool back', 'aria-label': 'Volver', onclick: () => select(null) }, icon('back')));
-  for (const t of list) bar.append(h('button', { class: 'tool' + (t.cls ? ' ' + t.cls : ''), onclick: () => { pause(); t.fn(); } }, icon(t.ic), h('span', {}, t.label)));
+  for (const t of list) bar.append(h('button', { class: 'tool' + (t.cls ? ' ' + t.cls : ''), onclick: () => { if (!S.project) return; pause(); t.fn(); } }, icon(t.ic), h('span', {}, t.label)));
   if (same) bar.scrollLeft = sl;
 }
 function withMain(fn) {
@@ -82,26 +81,35 @@ function withMain(fn) {
 }
 
 // ---------- acciones ----------
-function pickMedia(multiple = true) {
-  return new Promise((res) => { const f = $('#fMedia'); f.value = ''; f.multiple = multiple; f.onchange = () => res([...f.files]); f.click(); });
+export function pickFiles(accept = 'video/*,image/*', multiple = true) {
+  return new Promise((res) => { const f = $('#fMedia'); f.value = ''; f.accept = accept; f.multiple = multiple; f.onchange = () => res([...f.files]); f.oncancel = () => res([]); f.click(); });
+}
+// importa y devuelve los archivos solo si, al terminar, sigues en el mismo proyecto
+async function bring(files) {
+  const id = S.project.id; busy('Importando…'); let recs = []; try { recs = await importFiles(files); } finally { busy(null); }
+  return S.project && S.project.id === id ? recs : [];
 }
 function infoLine(r) { return r.kind === 'video' ? `${r.w}×${r.h}${r.fps ? ' · ' + Math.round(r.fps) + ' fps' : ''}${r.bitrate ? ' · ' + Math.round(r.bitrate / 1e6) + ' Mbps' : ''}${r.hdr ? ' · HDR' : ''}` : `${r.w}×${r.h}`; }
-export async function addMain() {
-  pause(); loadMB(); const files = await pickMedia(true); if (!files.length) return;
-  busy('Importando…'); const recs = await importFiles(files); busy(null);
-  const vis = recs.filter((r) => r.kind !== 'audio'); if (!recs.length) return;
+const FPS = [24, 25, 30, 50, 60];
+export async function addMain(given) {
+  if (!S.project) return; pause(); loadMB();
+  const files = Array.isArray(given) ? given : await pickFiles(); if (!files.length || !S.project) return;
+  const recs = await bring(files), vis = recs.filter((r) => r.kind !== 'audio'); if (!recs.length) return;
   touch(); const p = S.project, wasEmpty = !p.main.length;
-  if (wasEmpty && vis[0]) { p.ratio = nearestRatio(vis[0].w, vis[0].h); if (vis[0].fps >= 48) p.exp.fps = vis[0].fps > 55 ? 60 : 50; }
+  if (wasEmpty && vis[0]) { // el proyecto toma el formato y los fotogramas por segundo del primer archivo
+    p.ratio = nearestRatio(vis[0].w, vis[0].h); const f = vis.find((r) => r.fps)?.fps; if (f) p.exp.fps = FPS.reduce((b, x) => (Math.abs(x - f) < Math.abs(b - f) ? x : b));
+  }
   let idx = p.main.length; const am = activeMain(S.t); if (am && !wasEmpty) idx = p.main.indexOf(am.a.c) + 1;
-  p.main.splice(idx, 0, ...vis.map(mkClip));
+  p.main.splice(idx, 0, ...vis.map((r) => mkClip(r)));
   for (const r of recs.filter((r) => r.kind === 'audio')) p.aud.push(mkAudio(r, 0));
-  changed(); resizePreview(); if (wasEmpty) { fitZoom(); seek(0); }
-  if (vis[0]) toast(`Importado ${vis.length > 1 ? vis.length + ' archivos · ' : ''}${infoLine(vis[0])}`, 3200);
+  changed(); if (wasEmpty) { fitZoom(); seek(0); }
+  if (vis[0] && recs.length === files.length && !recs.some((r) => r.blind)) toast(`Importado ${vis.length > 1 ? vis.length + ' archivos · ' : ''}${infoLine(vis[0])}`, 3200);
 }
 async function addOverlay() {
-  pause(); const files = await pickMedia(false); if (!files.length) return;
-  busy('Importando…'); const [r] = await importFiles(files); busy(null); if (!r || r.kind === 'audio') return;
-  touch(); const o = mkOverlayMedia(r, S.t); S.project.ovl.push(o); changed(); select({ k: 'ovl', id: o.id });
+  pause(); const files = await pickFiles('video/*,image/*', false); if (!files.length || !S.project) return;
+  const [r] = await bring(files); if (!r || r.kind === 'audio') return;
+  touch(); const o = mkOverlayMedia(r, 0), at = P.placeAt(ovDur(o)); o.start = at.start; if (at.dur < ovDur(o)) o.out = at.dur;
+  S.project.ovl.push(o); changed(); select({ k: 'ovl', id: o.id });
 }
 function audioMenu() {
   openSheet('Audio', (b) => {
@@ -114,7 +122,8 @@ function audioMenu() {
   });
 }
 function split() {
-  const s = findSel(); if (!s) return; const it = s.item, t = S.t;
+  let s = findSel(); if (!s) { const am = activeMain(S.t); if (am) select({ k: 'main', id: am.a.c.id }); s = findSel(); } if (!s) return; // sin nada elegido, el clip del cabezal
+  const it = s.item, t = S.t;
   if (s.k === 'main') {
     const e = layoutMain().find((x) => x.c.id === it.id); const local = t - e.start;
     if (local < 0.1 || local > e.d - 0.1) return toast('Coloca el cabezal dentro del clip');
@@ -138,6 +147,8 @@ function duplicate() {
   const b = { ...JSON.parse(JSON.stringify(s.item)), id: uid() };
   if (s.k === 'ovl') b.start = s.item.start + ovDur(s.item);
   if (s.k === 'aud') b.start = s.item.start + s.item.dur;
+  if (s.k === 'main') s.item.tr = { type: 'none', dur: 0.5 }; // la transición se queda en la salida de la copia
+  if (s.k === 'ovl' && mainEnd() && b.start + ovDur(b) > mainEnd() + 0.05) { b.start = s.item.start; b.x = clamp((b.x || 0) + 0.04, -1.5, 1.5); b.y = clamp((b.y || 0) + 0.04, -1.5, 1.5); } // sin sitio detrás: al lado, para no alargar el vídeo
   s.list.splice(s.i + 1, 0, b); changed(); select({ k: s.k, id: b.id });
 }
 function remove() { const s = findSel(); if (!s) return; touch(); s.list.splice(s.i, 1); select(null); changed(); }
@@ -151,30 +162,32 @@ function zorder(d) {
   touch(); const [x] = s.list.splice(s.i, 1); s.list.splice(j, 0, x); changed();
 }
 async function freeze() {
-  const s = findSel(); if (!s || s.k !== 'main' || s.item.kind !== 'video') return;
-  const c = s.item, e = layoutMain().find((x) => x.c.id === c.id), local = clamp(S.t - e.start, 0, e.d);
+  const s0 = findSel(); if (!s0 || s0.k !== 'main' || s0.item.kind !== 'video') return;
+  const id = s0.item.id, e = layoutMain().find((x) => x.c.id === id), local = clamp(S.t - e.start, 0, e.d);
   busy('Capturando fotograma…');
   try {
-    const img = await grabFrame(S.media.get(c.mid), c.in + local * c.speed);
-    touch(); const still = { ...mkClip(img), out: 2, fit: c.fit, x: c.x, y: c.y, scale: c.scale, rot: c.rot, flip: c.flip, filter: c.filter, fint: c.fint, adj: { ...c.adj } };
-    if (local > 0.1 && local < e.d - 0.1) { const b = { ...JSON.parse(JSON.stringify(c)), id: uid(), in: c.in + local * c.speed }; c.out = b.in; b.tr = { ...c.tr }; c.tr = { type: 'none', dur: 0.5 }; s.list.splice(s.i + 1, 0, still, b); }
-    else s.list.splice(local <= 0.1 ? s.i : s.i + 1, 0, still);
+    const img = await grabFrame(S.media.get(s0.item.mid), s0.item.in + local * s0.item.speed), s = findSel({ k: 'main', id }); if (!s) return;
+    const c = s.item; touch(); const still = { ...mkClip(img), out: 2, fit: c.fit, x: c.x, y: c.y, scale: c.scale, rot: c.rot, flip: c.flip, op: c.op ?? 1, filter: c.filter, fint: c.fint, adj: { ...c.adj } };
+    if (local > 0.1 && local < e.d - 0.1) {
+      const b = { ...JSON.parse(JSON.stringify(c)), id: uid(), in: c.in + local * c.speed, anIn: 'none', fadeIn: 0 };
+      Object.assign(c, { out: b.in, anOut: 'none', fadeOut: 0, tr: { type: 'none', dur: 0.5 } }); s.list.splice(s.i + 1, 0, still, b);
+    } else if (local <= 0.1) s.list.splice(s.i, 0, still);
+    else { still.tr = c.tr; c.tr = { type: 'none', dur: 0.5 }; s.list.splice(s.i + 1, 0, still); }
     changed(); toast('Fotograma congelado (2 s)');
-  } catch (err) { console.error(err); toast('No se pudo capturar el fotograma'); }
-  busy(null);
+  } catch (err) { console.error(err); toast('No se pudo capturar el fotograma'); } finally { busy(null); }
 }
 
 // ---------- vista previa: selección, arrastre, pellizco y giro ----------
 function canvasPt(cx, cy) { const r = PV.canvas.getBoundingClientRect(); return { x: ((cx - r.left) * PV.W) / r.width, y: ((cy - r.top) * PV.H) / r.height }; }
 function boxFor(s) {
-  if (!s || s.k === 'aud') return null; const it = s.item, t = S.t;
+  if (!s || s.k === 'aud') return null; const it = s.item, t = viewT();
   if (s.k === 'ovl') { if (t < it.start || t >= it.start + ovDur(it)) return null; return boxOf(PV.ctx, it, PV.W, PV.H, it.type === 'media' ? previewSource.frame(it) : null); }
   const am = activeMain(t); if (!am || (am.a.c.id !== it.id && (!am.b || am.b.c.id !== it.id))) return null;
   const fr = previewSource.frame(it); if (!fr) return null; const b = boxOf(PV.ctx, it, PV.W, PV.H, fr);
   return b;
 }
 function hitAt(x, y) {
-  const p = S.project, t = S.t;
+  const p = S.project, t = viewT(); if (!p || x < 0 || y < 0 || x > PV.W || y > PV.H) return null; // fuera del lienzo: no hay nada
   for (let i = p.ovl.length - 1; i >= 0; i--) { const o = p.ovl[i]; if (t < o.start || t >= o.start + ovDur(o)) continue; const b = boxOf(PV.ctx, o, PV.W, PV.H, o.type === 'media' ? previewSource.frame(o) : null); if (b && inBox(b, x, y)) return { k: 'ovl', id: o.id }; }
   const am = activeMain(t); return am ? { k: 'main', id: am.a.c.id } : null;
 }
@@ -187,58 +200,77 @@ function updateSelBox() {
 }
 function initStageGestures() {
   const st = $('#stage'), pts = new Map(); let g = null, lastTap = 0;
-  const begin = () => {
-    const s = findSel(); const it = s && s.k !== 'aud' ? s.item : null; if (!it) return null;
-    return { it, x: it.x || 0, y: it.y || 0, scale: it.scale || 1, rot: it.rot || 0, touched: false };
+  const vg = h('i', { class: 'gd v' }), hg = h('i', { class: 'gd h' }); st.append(vg, hg);
+  const guides = (on, it) => { const r = PV.canvas.getBoundingClientRect(), q = st.getBoundingClientRect(); vg.style.cssText = on && !it.x ? `display:block;left:${r.left - q.left + r.width / 2}px;top:${r.top - q.top}px;height:${r.height}px` : ''; hg.style.cssText = on && !it.y ? `display:block;top:${r.top - q.top + r.height / 2}px;left:${r.left - q.left}px;width:${r.width}px` : ''; };
+  const begin = (mode) => {
+    const s = findSel(), it = s && s.k !== 'aud' ? s.item : null; if (!it) return null;
+    return { it, mode, x: it.x || 0, y: it.y || 0, scale: it.scale || 1, rot: it.rot || 0, on: false };
+  };
+  const angle = (from, turn) => { // al girar se detiene en los ángulos rectos y en el que ya tenía
+    let r = ((from + turn + 540) % 360) - 180; for (const s of [0, 90, -90, 180, -180, from]) if (Math.abs(r - s) < 5) r = s; return r;
   };
   st.addEventListener('pointerdown', (e) => {
-    st.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
+    if (!S.project || e.button) return; try { st.setPointerCapture(e.pointerId); } catch {} pts.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
     if (pts.size === 1) {
       const p = canvasPt(e.clientX, e.clientY), s = findSel(), b = boxFor(s);
-      if (!(b && inBox(b, p.x, p.y))) { const hit = hitAt(p.x, p.y); g = { tapOnly: true, hit }; return; }
-      g = begin(); if (g) g.mode = 'drag';
+      if (b && e.target.closest?.('#selbox')) { // una esquina: cambia el tamaño y gira desde el centro
+        const r = PV.canvas.getBoundingClientRect(), k = r.width / PV.W, cx = r.left + b.cx * k, cy = r.top + b.cy * k, d0 = Math.hypot(e.clientX - cx, e.clientY - cy);
+        if (d0 > Math.hypot(b.w, b.h) * k * 0.31) { g = Object.assign(begin('corner'), { cx, cy, d0: Math.max(8, d0), a0: Math.atan2(e.clientY - cy, e.clientX - cx) }); return; } // en elementos pequeños, el centro sigue sirviendo para moverlos
+      }
+      if (!(b && inBox(b, p.x, p.y))) { g = { tapOnly: true, hit: hitAt(p.x, p.y) }; return; }
+      g = begin('drag');
     } else if (pts.size === 2) {
-      if (!g || g.tapOnly) g = begin(); if (!g) return;
-      const [a, b] = [...pts.values()]; g.mode = 'pinch'; g.d0 = Math.hypot(a.x - b.x, a.y - b.y); g.a0 = Math.atan2(b.y - a.y, b.x - a.x); g.scale = g.it.scale || 1; g.rot = g.it.rot || 0; g.x = g.it.x; g.y = g.it.y; g.c0 = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      if (!g || g.tapOnly) g = begin('pinch'); if (!g) return;
+      const [a, b] = [...pts.values()], it = g.it; Object.assign(g, { mode: 'pinch', d0: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), a0: Math.atan2(b.y - a.y, b.x - a.x), scale: it.scale || 1, rot: it.rot || 0, x: it.x || 0, y: it.y || 0, c0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } });
     }
   });
   st.addEventListener('pointermove', (e) => {
     const q = pts.get(e.pointerId); if (!q) return; q.x = e.clientX; q.y = e.clientY;
     if (!g || g.tapOnly || !g.it) return;
-    const r = PV.canvas.getBoundingClientRect();
-    if (!g.touched) { pause(); touch(); g.touched = true; }
+    if (!g.on) { if (pts.size === 1 && Math.hypot(q.x - q.x0, q.y - q.y0) < (e.pointerType === 'mouse' ? 3 : 6)) return; pause(); g.it = findSel()?.item; if (!g.it) { g = null; return; } touch(); g.on = true; }
+    const r = PV.canvas.getBoundingClientRect(), it = g.it;
     if (g.mode === 'drag' && pts.size === 1) {
       let nx = g.x + (q.x - q.x0) / r.width, ny = g.y + (q.y - q.y0) / r.height;
       if (Math.abs(nx) < 0.012) nx = 0; if (Math.abs(ny) < 0.012) ny = 0;
-      g.it.x = clamp(nx, -1.5, 1.5); g.it.y = clamp(ny, -1.5, 1.5); changed();
+      it.x = clamp(nx, -1.5, 1.5); it.y = clamp(ny, -1.5, 1.5); guides(true, it); changed();
+    } else if (g.mode === 'corner') {
+      it.scale = clamp(g.scale * (Math.hypot(q.x - g.cx, q.y - g.cy) / g.d0), 0.05, 8); it.rot = angle(g.rot, ((Math.atan2(q.y - g.cy, q.x - g.cx) - g.a0) * 180) / Math.PI); changed();
     } else if (g.mode === 'pinch' && pts.size >= 2) {
-      const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y), ang = Math.atan2(b.y - a.y, b.x - a.x);
-      g.it.scale = clamp(g.scale * (d / g.d0), 0.05, 8);
-      let rot = g.rot + ((ang - g.a0) * 180) / Math.PI; rot = ((rot + 540) % 360) - 180; for (const s of [0, 90, -90, 180, -180]) if (Math.abs(rot - s) < 4) rot = s; g.it.rot = rot;
-      const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; g.it.x = clamp(g.x + (c.x - g.c0.x) / r.width, -1.5, 1.5); g.it.y = clamp(g.y + (c.y - g.c0.y) / r.height, -1.5, 1.5);
-      changed();
+      const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y), c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      it.scale = clamp(g.scale * (d / g.d0), 0.05, 8); it.rot = angle(g.rot, ((Math.atan2(b.y - a.y, b.x - a.x) - g.a0) * 180) / Math.PI);
+      it.x = clamp(g.x + (c.x - g.c0.x) / r.width, -1.5, 1.5); it.y = clamp(g.y + (c.y - g.c0.y) / r.height, -1.5, 1.5); changed();
     }
   });
   const up = (e) => {
-    const q = pts.get(e.pointerId); pts.delete(e.pointerId);
-    if (g && g.tapOnly && q && Math.hypot(q.x - q.x0, q.y - q.y0) < 8 && pts.size === 0) { select(g.hit); }
-    else if (g && !g.touched && q && Math.hypot(q.x - q.x0, q.y - q.y0) < 8 && pts.size === 0) {
-      const now = Date.now(), s = findSel();
-      if (now - lastTap < 350 && s && s.item.type === 'text') P.textPanel(); lastTap = now;
+    const q = pts.get(e.pointerId); pts.delete(e.pointerId); guides(false);
+    if (g && q && e.type === 'pointerup' && !g.on && !pts.size && Math.hypot(q.x - q.x0, q.y - q.y0) < 10) { // un toque
+      if (g.tapOnly) select(g.hit); const s = findSel(), now = Date.now();
+      if (now - lastTap < 380 && s && s.item.type === 'text') { lastTap = 0; P.textPanel(); } else lastTap = now;
     }
-    if (pts.size === 0) g = null; else if (g && g.mode === 'pinch') { const [a] = [...pts.values()]; a.x0 = a.x; a.y0 = a.y; g.mode = 'drag'; g.x = g.it.x; g.y = g.it.y; }
+    if (!pts.size) g = null; else if (g && g.mode === 'pinch') { const [a] = [...pts.values()]; a.x0 = a.x; a.y0 = a.y; g.mode = 'drag'; g.x = g.it.x; g.y = g.it.y; }
   };
   st.addEventListener('pointerup', up); st.addEventListener('pointercancel', up);
   st.addEventListener('gesturestart', (e) => e.preventDefault());
+  st.addEventListener('wheel', (e) => { // rueda del ratón: tamaño de lo elegido
+    e.preventDefault(); const s = findSel(); if (!s || s.k === 'aud' || !boxFor(s)) return; pause(); touch('rueda'); s.item.scale = clamp((s.item.scale || 1) * Math.exp(-e.deltaY / 500), 0.05, 8); changed();
+  }, { passive: false });
 }
+const shown = (id) => { const m = $(id); return m.classList.contains('on') || m.style.display === 'flex'; };
 function initKeys() {
   addEventListener('keydown', (e) => {
-    if (!S.project || !$('#editor').classList.contains('on') || /INPUT|TEXTAREA/.test(document.activeElement?.tagName)) return;
-    const mod = e.metaKey || e.ctrlKey;
+    const f = document.activeElement, slide = f?.type === 'range', k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
+    if (!S.project || !shown('#editor') || shown('#modal') || shown('#exp') || (!slide && /INPUT|TEXTAREA|SELECT/.test(f?.tagName))) return;
+    if (k === 'escape') { if (sheetOpen()) closeSheet(); else select(null); return; }
+    if ($('#sheet').classList.contains('full') && sheetOpen()) return; // buscador de música a pantalla completa
     if (e.code === 'Space') { e.preventDefault(); toggle(); }
-    else if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); pause(); e.shiftKey ? redo() : undo(); }
-    else if (e.key === 'Backspace' || e.key === 'Delete') { if (findSel()) { e.preventDefault(); remove(); } }
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); pause(); seek(S.t + (e.key === 'ArrowLeft' ? -1 : 1) / 30); }
-    else if (e.key.toLowerCase() === 's' && !mod) split();
+    else if (mod && (k === 'z' || k === 'y')) { e.preventDefault(); pause(); if (k === 'y' || e.shiftKey) redo(); else undo(); }
+    else if (mod && k === 'd') { e.preventDefault(); duplicate(); }
+    else if (mod && k === 'b') { e.preventDefault(); split(); }
+    else if (mod || slide) return;
+    else if (k === 'backspace' || k === 'delete') { if (findSel()) { e.preventDefault(); remove(); } }
+    else if (k === 'arrowleft' || k === 'arrowright') { e.preventDefault(); pause(); seek(S.t + ((k === 'arrowleft' ? -1 : 1) * (e.shiftKey ? 30 : 1)) / 30); }
+    else if (k === 'home' || k === 'end') { e.preventDefault(); pause(); seek(k === 'home' ? 0 : projDur()); }
+    else if (k === '+' || k === '-') zoomBy(k === '+' ? 1.25 : 0.8);
+    else if (k === 's') split();
   });
 }

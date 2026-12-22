@@ -5,7 +5,10 @@ let onCloseFn = null;
 export function openSheet(title, build, { full = false, onClose = null } = {}) {
   closeSheet(true);
   $('#shT').textContent = title; const b = $('#shB'); b.innerHTML = ''; b.scrollTop = 0;
-  const sh = $('#sheet'); sh.classList.toggle('full', full); sh.classList.add('on');
+  const sh = $('#sheet'); sh.classList.toggle('full', full);
+  // la hoja ocupa como mucho lo que hay debajo de la vista previa: así siempre se ve lo que se está cambiando
+  const below = innerHeight - $('#stage').getBoundingClientRect().bottom; sh.style.maxHeight = full || below < 100 ? '' : Math.max(300, Math.round(below)) + 'px';
+  sh.classList.add('on');
   $('#scrim').style.display = full ? 'block' : 'none';
   onCloseFn = onClose; build(b);
 }
@@ -16,15 +19,16 @@ export function closeSheet(silent) {
 }
 export const sheetOpen = () => $('#sheet').classList.contains('on');
 
-// deslizador con valor; `set` recibe el número y se encarga de modificar el modelo
-export function slider(label, get, set, { min = 0, max = 1, step = 0.01, show = (v) => Math.round(v * 100) + '%', live = true } = {}) {
+// deslizador con valor; `set` recibe el número y se encarga de modificar el modelo. Cada arrastre es un solo paso al deshacer
+export function slider(label, get, set, { min = 0, max = 1, step = 0.01, show = (v) => Math.round(v * 100) + '%', undo = true, sync = null } = {}) {
   const out = h('output', {}, show(get()));
-  const inp = h('input', { type: 'range', min, max, step, value: get() });
-  inp.addEventListener('input', () => { touch(); set(parseFloat(inp.value)); out.textContent = show(parseFloat(inp.value)); if (live) changed(); });
-  inp.addEventListener('change', () => changed());
-  inp.addEventListener('dblclick', () => {});
+  const inp = h('input', { type: 'range', min, max, step, value: get(), 'aria-label': label }); let on = false;
+  const zero = min < 0 && max > 0 ? -min / (max - min) : -1; // si hay valores negativos, la barra se llena desde el cero: en 0 no hay nada aplicado
+  const fill = () => { const p = (inp.value - min) / (max - min); inp.style.setProperty('--a', Math.min(zero, p)); inp.style.setProperty('--b', Math.max(zero, p)); };
+  inp.addEventListener('input', () => { if (undo && !on) touch(); on = true; const v = parseFloat(inp.value); set(v); out.textContent = show(v); fill(); sync?.(v); changed(); });
+  inp.addEventListener('change', () => { on = false; });
   const row = h('div', { class: 'row' }, h('label', {}, label), inp, out);
-  row.refresh = () => { inp.value = get(); out.textContent = show(get()); };
+  row.refresh = () => { inp.value = get(); out.textContent = show(get()); fill(); }; fill();
   return row;
 }
 export function grid(items, cur, pick, { cls = 'opts', render } = {}) {
@@ -54,8 +58,8 @@ export function colors(cur, pick, list = PALETTE) {
 }
 export const label = (t) => h('div', { class: 'lbl' }, t);
 export const note = (t) => h('div', { class: 'note' }, t);
-export function toggleRow(text, get, set) {
+export function toggleRow(text, get, set, { undo = true } = {}) { // undo: false para lo que no forma parte del montaje
   const b = h('button', { class: 'btn sm', style: { marginRight: '8px', marginBottom: '8px' } }, text);
-  const paint = () => { b.classList.toggle('acc', !!get()); };
-  b.onclick = () => { touch(); set(!get()); paint(); changed(); }; paint(); return b;
+  b.refresh = () => { b.classList.toggle('acc', !!get()); b.setAttribute('aria-pressed', String(!!get())); };
+  b.onclick = () => { if (undo) touch(); set(!get()); b.refresh(); if (undo) changed(); }; b.refresh(); return b;
 }

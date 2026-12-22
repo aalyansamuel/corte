@@ -3,7 +3,7 @@
 // El dibujo vive dentro de la zona desplazable y cubre más ancho del que se ve: al moverse o reproducir
 // lo desplaza el navegador, sin repintar; solo se vuelve a dibujar al acercarse al borde o si algo cambia.
 import { S, bus, layoutMain, projDur, mainEnd, ovDur, clamp, touch, changed, select, fmt } from './core.js';
-import { seek, pause } from './player.js';
+import { seek, pause, peek } from './player.js';
 
 let wrap, sc, sp, cv, ctx, vw = 0, vh = 0, dpr = 1, lastSet = NaN, raf = 0, hold = false;
 let wheelT = 0, M = 0, CW = 0, ox = 0, pa = 0, pb = -1, liteUntil = 0, fullT = 0; // margen, ancho del dibujo, origen y tramo pintado (px del contenido)
@@ -19,19 +19,26 @@ export function initTimeline() {
   sc.addEventListener('touchstart', onTouchStart, { passive: false });
   sc.addEventListener('touchmove', onTouchMove, { passive: false });
   sc.addEventListener('touchend', onTouchEnd, { passive: false });
-  sc.addEventListener('touchcancel', onTouchEnd, { passive: false });
+  sc.addEventListener('touchcancel', () => { hold = false; pinch = null; drop(); });
   sc.addEventListener('pointerdown', onPointerDown);
-  sc.addEventListener('wheel', (e) => { hold = true; clearTimeout(wheelT); wheelT = setTimeout(() => (hold = false), 250); if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoomBy(Math.exp(-e.deltaY / 200)); } }, { passive: false });
+  sc.addEventListener('pointermove', (e) => { // con ratón, el puntero avisa de lo que se puede arrastrar
+    if (e.pointerType !== 'mouse' || G || !S.project) return; const q = local(e), k = hit(q.x, q.y); sc.style.cursor = !k ? 'default' : k.type === 'handle' ? 'ew-resize' : k.type === 'item' && k.r.k !== 'main' && S.sel?.id === k.r.id ? 'grab' : 'pointer';
+  });
+  sc.addEventListener('wheel', (e) => { // rueda: avanzar y retroceder; con Ctrl o pellizco del panel táctil: zoom
+    hold = true; clearTimeout(wheelT); wheelT = setTimeout(() => (hold = false), 250);
+    if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoomBy(Math.exp(-e.deltaY / 200)); }
+    else if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); sc.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 24 : 1); }
+  }, { passive: false });
   bus.on('change', () => { updateSpacer(); draw(true); });
   for (const ev of ['select', 'media', 'thumb']) bus.on(ev, () => { updateSpacer(); draw(); });
-  bus.on('time', syncScroll);
+  bus.on('time', syncScroll); bus.on('fit', () => fitZoom());
 }
 function resize() {
   dpr = Math.min(3, window.devicePixelRatio || 1); vw = wrap.clientWidth; vh = wrap.clientHeight; M = Math.round(vw * 0.7); CW = vw + 2 * M;
   cv.width = Math.round(CW * dpr); cv.height = Math.round(vh * dpr); cv.style.width = CW + 'px'; cv.style.height = vh + 'px'; updateSpacer(); sl = sc.scrollLeft; syncScroll(); draw();
 }
 let spW = 0;
-export function updateSpacer() { if (!sp || !S.project) return; const w = Math.ceil(projDur() * S.pps + vw); if (w !== spW) { spW = w; sp.style.width = w + 'px'; } }
+export function updateSpacer() { if (!sp || !S.project) return; const w = Math.ceil(projDur() * S.pps + vw); if (w !== spW && !(S.grab && w < spW)) { spW = w; sp.style.width = w + 'px'; } } // mientras se recorta no se encoge: el borde sigue al dedo
 let sl = 0; // desplazamiento actual, sin obligar al navegador a recalcular la página
 export function syncScroll() {
   if (!sc || !S.project) return; const want = Math.round(S.t * S.pps);
@@ -49,8 +56,9 @@ function onScroll() {
 export function zoomBy(f) { S.pps = clamp(S.pps * f, 6, 600); updateSpacer(); syncScroll(); draw(true); }
 export function fitZoom() { const T = projDur(); if (T > 0 && vw) S.pps = clamp((vw * 0.8) / T, 6, 220); updateSpacer(); syncScroll(); draw(); }
 
-const V = (t) => t * S.pps - sl + vw / 2;  // posición en pantalla (para los toques)
-const X = (t) => t * S.pps - ox + vw / 2;  // posición en el dibujo
+let gx = 0;                                // al recortar un clip por la izquierda, todo se corre para que el borde siga al dedo
+const V = (t) => t * S.pps - sl + vw / 2 + gx;  // posición en pantalla (para los toques)
+const X = (t) => t * S.pps - ox + vw / 2 + gx;  // posición en el dibujo
 let ca = 0, cb = 0;                        // tramo del dibujo que se está pintando
 function rowsFor(list, st, du) {
   const ends = [], pos = new Map();
@@ -92,7 +100,7 @@ function paint() {
   // regla
   const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120], step = steps.find((s) => s * S.pps >= 64) || 300, T = projDur();
   ctx.fillStyle = '#7d7d86'; ctx.font = '10px -apple-system,sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
-  const at = (x) => (x + ox - vw / 2) / S.pps, t0 = Math.max(0, Math.floor(at(ca) / step) * step), t1 = Math.min(at(cb), T + step);
+  const at = (x) => (x + ox - gx - vw / 2) / S.pps, t0 = Math.max(0, Math.floor(at(ca) / step) * step), t1 = Math.min(at(cb), T + step);
   for (let t = t0; t <= t1; t += step) {
     const x = X(t); ctx.fillText(step < 1 && t % 1 ? '' : fmt(t), x, 10);
     ctx.fillRect(x - 0.5, 17, 1, 4); const hx = X(t + step / 2); ctx.fillRect(hx - 0.5, 19, 1, 2);
@@ -108,7 +116,7 @@ function paint() {
   // botón de transición entre clips y botón «+»
   const L = layoutMain();
   L.forEach((e, i) => {
-    if (i >= L.length - 1) return; const x = X(L[i + 1].start) - 1, y = MAIN_Y + MAIN_H / 2;
+    if (!joint(L, i)) return; const x = X(L[i + 1].start) - 1, y = MAIN_Y + MAIN_H / 2;
     if (x < ca - 20 || x > cb + 20) return;
     ctx.fillStyle = e.c.tr.type !== 'none' ? '#ffd60a' : '#fff'; rr(x - 9, y - 9, 18, 18, 4); ctx.fill();
     ctx.fillStyle = '#111'; ctx.beginPath(); ctx.moveTo(x - 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x - 5, y + 4.5); ctx.closePath(); ctx.moveTo(x + 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x + 5, y + 4.5); ctx.closePath(); ctx.fill();
@@ -121,13 +129,14 @@ function paint() {
   const s = sel && R.find((r) => r.id === sel.id);
   if (s) {
     const x0 = X(s.t0), x1 = X(s.t1);
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; rr(x0, s.y - 1, x1 - x0, s.h + 2, 5); ctx.stroke();
+    ctx.strokeStyle = G && G.mode === 'move' ? '#ffd60a' : '#fff'; ctx.lineWidth = 2; rr(x0, s.y - 1, x1 - x0, s.h + 2, 5); ctx.stroke();
     for (const hx of [x0 - HANDLE + 2, x1 - 2]) { ctx.fillStyle = '#fff'; rr(hx, s.y - 1, HANDLE, s.h + 2, 4); ctx.fill(); ctx.fillStyle = '#333'; ctx.fillRect(hx + HANDLE / 2 - 1, s.y + s.h / 2 - 7, 2, 14); }
     if (s.k === 'main') { ctx.fillStyle = 'rgba(0,0,0,.65)'; const lab = (Math.round((s.t1 - s.t0) * 10) / 10).toFixed(1).replace('.', ',') + ' s';
     ctx.font = '600 10px -apple-system,sans-serif'; const lw = ctx.measureText(lab).width + 10; rr(x0 + 4, s.y + 3, lw, 15, 4); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.fillText(lab, x0 + 9, s.y + 11); }
   }
 }
+const joint = (L, i) => i < L.length - 1 && Math.min(L[i].d, L[i + 1].d) * S.pps > 44; // ¿cabe el botón de transición?
 function drawMain(r, x0, w) {
   const c = r.item, rec = S.media.get(c.mid), y = r.y, hh = r.h;
   ctx.save(); rr(x0, y, w, hh, 5); ctx.clip(); ctx.fillStyle = '#26262b'; ctx.fillRect(x0, y, w, hh);
@@ -152,7 +161,7 @@ function drawMain(r, x0, w) {
 }
 function ovlLabel(o) { return o.type === 'text' ? 'T  ' + o.text.replace(/\n/g, ' ') : o.type === 'sticker' ? o.emoji : o.type === 'song' ? '♪  ' + o.title : (S.media.get(o.mid)?.name || 'Superposición'); }
 // el nombre se repite a lo largo de las barras largas para que siempre se vea alguno
-function tag(txt, x0, w, y) { const st = Math.max(vw * 0.8, ctx.measureText(txt).width + 60); for (let x = x0 + 7; x < x0 + w && x < cb; x += st) if (x > ca - st) ctx.fillText(txt, x, y); }
+function tag(txt, x0, w, y, col = '#fff', back = null) { const tw = ctx.measureText(txt).width, st = Math.max(vw * 0.8, tw + 60); for (let x = x0 + 7; x < x0 + w && x < cb; x += st) if (x > ca - st) { if (back) { ctx.fillStyle = back; ctx.fillRect(x - 3, y - 2, tw + 6, 15); } ctx.fillStyle = col; ctx.fillText(txt, x, y); } }
 function drawBar(r, x0, w, col, label) {
   ctx.save(); rr(x0, r.y, w, r.h, 5); ctx.fillStyle = col; ctx.fill(); ctx.clip();
   if (r.item.type === 'media') { const rec = S.media.get(r.item.mid), im = rec?.thumbImgs?.[0]?.img; if (im && im.naturalWidth) { const s = r.h / im.naturalHeight; ctx.globalAlpha = 0.85; ctx.drawImage(im, x0, r.y, im.naturalWidth * s, r.h); ctx.globalAlpha = 1; } }
@@ -172,8 +181,8 @@ function drawAudio(r, x0, w) {
     }
     ctx.fill();
   }
-  ctx.fillStyle = '#eafff4'; ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  tag('♪ ' + (a.name || 'Audio'), x0, w, r.y + 3); ctx.restore();
+  ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  tag('♪ ' + (a.name || 'Audio'), x0, w, r.y + 3, '#eafff4', 'rgba(8,48,34,.8)'); ctx.restore();
 }
 
 // ---------- gestos ----------
@@ -185,33 +194,50 @@ function hit(x, y) {
     if (x >= x1 - 6 && x <= x1 + HANDLE + 6) return { type: 'handle', r: sel, side: 'R' };
   }
   const L = layoutMain();
-  for (let i = 0; i < L.length - 1; i++) { const tx = V(L[i + 1].start); if (Math.abs(x - tx) < 13 && Math.abs(y - (MAIN_Y + MAIN_H / 2)) < 14) return { type: 'tr', i }; }
+  for (let i = 0; i < L.length - 1; i++) { const tx = V(L[i + 1].start); if (joint(L, i) && Math.abs(x - tx) < 13 && Math.abs(y - (MAIN_Y + MAIN_H / 2)) < 14) return { type: 'tr', i }; }
   const ax = V(mainEnd()) + 14; if (x >= ax - 4 && x <= ax + 40 && y >= MAIN_Y - 4 && y <= MAIN_Y + MAIN_H + 4) return { type: 'add' };
   for (const r of R) if (y >= r.y && y <= r.y + r.h && x >= V(r.t0) && x <= V(r.t1)) return { type: 'item', r };
   return null;
 }
 let G = null; // gesto activo
 function local(ev) { const b = wrap.getBoundingClientRect(); return { x: ev.clientX - b.left, y: ev.clientY - b.top }; }
-function begin(x, y) {
+const copy = (o) => JSON.parse(JSON.stringify(o));
+// Tocar elige, arrastrar desplaza la línea de tiempo y los tiradores recortan. Para mover un texto o un audio: mantener
+// pulsado y arrastrar (o arrastrarlo directamente si ya está elegido y cabe en pantalla; con ratón, siempre que esté elegido).
+function begin(x, y, mouse) {
   const hh = hit(x, y);
-  if (hh && hh.type === 'handle') { if (S.playing) pause(); touch(); G = { mode: 'trim', side: hh.side, r: hh.r, x0: x, orig: JSON.parse(JSON.stringify(hh.r.item)) }; return true; }
-  if (hh && hh.type === 'item' && S.sel && hh.r.id === S.sel.id && hh.r.k !== 'main') { if (S.playing) pause(); touch(); G = { mode: 'move', r: hh.r, x0: x, orig: JSON.parse(JSON.stringify(hh.r.item)) }; return true; }
-  G = { mode: 'tap', x0: x, y0: y, moved: false }; return false;
+  if (hh && hh.type === 'handle') { G = { mode: 'trim', side: hh.side, r: hh.r, x0: x, orig: copy(hh.r.item) }; return true; }
+  const r = hh && hh.type === 'item' && hh.r.k !== 'main' ? hh.r : null;
+  if (r && S.sel && r.id === S.sel.id && (mouse || (r.t1 - r.t0) * S.pps < vw * 0.6)) { G = { mode: 'move', r, x0: x, orig: copy(r.item) }; return true; }
+  const g = (G = { mode: 'tap', x0: x, y0: y, moved: false });
+  if (r) g.wait = setTimeout(() => { if (G !== g || g.moved) return; if (!S.sel || S.sel.id !== r.id) select({ k: r.k, id: r.id }); G = { mode: 'move', r, x0: x, orig: copy(r.item) }; sc.style.overflowX = 'hidden'; navigator.vibrate?.(12); draw(); }, 330);
+  return false;
 }
-function snapT(t, ignoreId) {
-  const cands = [S.t, 0]; for (const r of rects()) if (r.id !== ignoreId) cands.push(r.t0, r.t1);
+function start() { if (G.on) return; G.on = true; S.grab = true; if (S.playing) pause(); touch(); } // hasta que no se mueve de verdad, no hay cambio que deshacer
+function drop() { // fin de un gesto: todo vuelve a su sitio
+  const g = G; if (!g) return; G = null; clearTimeout(g.wait); sc.style.overflowX = '';
+  if (g.on) { S.grab = false; const d = gx / S.pps; gx = 0; peek(null); updateSpacer(); seek(S.t - d); }
+  draw();
+}
+function snapT(t, ignoreId, main = false) { // imán con el cabezal y con los bordes de los demás elementos
+  const cands = [S.t, 0]; for (const r of rects()) if (r.id !== ignoreId && !(main && r.k === 'main')) cands.push(r.t0, r.t1);
   let best = t, bd = 9 / S.pps; for (const c of cands) if (Math.abs(c - t) < bd) { bd = Math.abs(c - t); best = c; }
   return best;
 }
 function moveTo(x) {
   if (!G || (G.mode !== 'trim' && G.mode !== 'move')) return;
-  const dt = (x - G.x0) / S.pps, it = G.r.item, o = G.orig, rec = S.media.get(it.mid), k = G.r.k;
-  if (G.mode === 'move') { it.start = Math.max(0, snapT(o.start + dt, it.id)); const end = snapT(it.start + (G.r.t1 - G.r.t0), it.id); if (end !== it.start + (G.r.t1 - G.r.t0)) it.start = Math.max(0, end - (G.r.t1 - G.r.t0)); }
+  if (!G.on && Math.abs(x - G.x0) < 3) return; start();
+  let dt = (x - G.x0) / S.pps; const it = G.r.item, o = G.orig, rec = S.media.get(it.mid), k = G.r.k, len = G.r.t1 - G.r.t0;
+  if (G.mode === 'move') { it.start = Math.max(0, snapT(o.start + dt, it.id)); const e = snapT(it.start + len, it.id); if (e !== it.start + len) it.start = Math.max(0, e - len); }
   else if (k === 'main' || (k === 'ovl' && it.type === 'media')) {
-    const sp = it.kind === 'image' ? 1 : it.speed, maxOut = it.kind === 'image' ? 3600 : rec ? rec.dur : o.out;
+    const still = it.kind === 'image', sp = still ? 1 : it.speed, maxOut = still ? 3600 : rec ? rec.dur : o.out;
+    if (k === 'ovl') { const e0 = G.side === 'R' ? o.start + len : o.start; dt = snapT(e0 + dt, it.id) - e0; if (G.side === 'L') dt = Math.max(dt, -o.start); }
+    else if (G.side === 'R') { const e0 = G.r.e.end; dt = snapT(e0 + dt, it.id, true) - e0; }
     if (G.side === 'R') it.out = clamp(o.out + dt * sp, o.in + 0.1 * sp, maxOut);
-    else if (it.kind === 'image') { it.out = clamp(o.out - dt, 0.1, 3600); if (k === 'ovl') it.start = Math.max(0, o.start + (o.out - it.out)); }
-    else { it.in = clamp(o.in + dt * sp, 0, o.out - 0.1 * sp); if (k === 'ovl') it.start = Math.max(0, o.start + (it.in - o.in) / sp); }
+    else {
+      if (still) it.out = clamp(o.out - dt, 0.1, 3600); else it.in = clamp(o.in + dt * sp, 0, o.out - 0.1 * sp);
+      const d = still ? o.out - it.out : (it.in - o.in) / sp; if (k === 'ovl') it.start = Math.max(0, o.start + d); else gx = d * S.pps;
+    }
   } else if (k === 'ovl') {
     if (G.side === 'R') it.dur = Math.max(0.2, snapT(o.start + o.dur + dt, it.id) - o.start);
     else { const ns = clamp(snapT(o.start + dt, it.id), 0, o.start + o.dur - 0.2); it.dur = o.dur - (ns - o.start); it.start = ns; }
@@ -221,42 +247,43 @@ function moveTo(x) {
     else { let d = clamp(snapT(o.start + dt, it.id) - o.start, -o.in / sp, o.dur - 0.2); d = Math.max(d, -o.start); it.start = o.start + d; it.in = o.in + d * sp; it.dur = o.dur - d; }
   }
   changed();
+  if (G.mode === 'trim' && k !== 'aud') { const r = rects().find((q) => q.id === it.id); if (r) peek(G.side === 'L' ? r.t0 + 1e-3 : (k === 'main' ? r.e.end : r.t1) - 0.02); } // la vista previa enseña justo dónde cae el corte
 }
 function end(x, y) {
   if (!G) return;
   if (G.mode === 'tap' && !G.moved) {
-    const hh = hit(x, y);
+    clearTimeout(G.wait); const hh = hit(x, y);
     if (!hh) select(null);
     else if (hh.type === 'item') select({ k: hh.r.k, id: hh.r.id });
     else if (hh.type === 'tr') TL.onTapTransition && TL.onTapTransition(hh.i);
     else if (hh.type === 'add') TL.onTapAdd && TL.onTapAdd();
   }
-  G = null; draw();
+  drop();
 }
 let pinch = null;
 function onTouchStart(e) {
   hold = true;
-  if (e.touches.length === 2) { e.preventDefault(); G = null; const [a, b] = e.touches; pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), pps: S.pps }; return; }
+  if (e.touches.length === 2) { e.preventDefault(); drop(); const [a, b] = e.touches; pinch = { d: Math.max(10, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)), pps: S.pps }; return; }
   if (e.touches.length !== 1) return;
   const p = local(e.touches[0]); if (begin(p.x, p.y)) e.preventDefault();
 }
 function onTouchMove(e) {
   if (pinch && e.touches.length === 2) { e.preventDefault(); const [a, b] = e.touches; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); S.pps = clamp((pinch.pps * d) / pinch.d, 6, 600); updateSpacer(); syncScroll(); draw(true); return; }
   if (!G) return; const p = local(e.touches[0]);
-  if (G.mode === 'tap') { if (Math.hypot(p.x - G.x0, p.y - G.y0) > 8) G.moved = true; return; }
-  e.preventDefault(); moveTo(p.x);
+  if (G.mode === 'tap') { if (!G.moved && Math.hypot(p.x - G.x0, p.y - G.y0) > 8) { G.moved = true; clearTimeout(G.wait); } return; }
+  if (e.cancelable) e.preventDefault(); moveTo(p.x);
 }
 function onTouchEnd(e) {
   if (!e.touches.length) hold = false;
-  if (pinch) { if (e.touches.length < 2) pinch = null; G = null; return; }
-  if (!G) return; const t = e.changedTouches[0], p = local(t);
-  if (G.mode !== 'tap') e.preventDefault(); end(p.x, p.y);
+  if (pinch) { if (e.touches.length < 2) pinch = null; drop(); return; }
+  if (!G) return; const p = local(e.changedTouches[0]);
+  if (G.mode !== 'tap' && e.cancelable) e.preventDefault(); end(p.x, p.y);
 }
 function onPointerDown(e) {
-  if (e.pointerType === 'touch') return;
-  const p = local(e), sl0 = sc.scrollLeft; begin(p.x, p.y); e.preventDefault();
-  hold = true;
-  const mv = (ev) => { const q = local(ev); if (G && G.mode === 'tap') { if (Math.abs(q.x - p.x) > 4) G.moved = true; sc.scrollLeft = sl0 - (q.x - p.x); } else moveTo(q.x); };
-  const up = (ev) => { hold = false; removeEventListener('pointermove', mv); removeEventListener('pointerup', up); const q = local(ev); end(q.x, q.y); };
-  addEventListener('pointermove', mv); addEventListener('pointerup', up);
+  if (e.pointerType === 'touch' || e.button) return;
+  const p = local(e), sl0 = sc.scrollLeft; begin(p.x, p.y, true); e.preventDefault(); hold = true;
+  const mv = (ev) => { const q = local(ev); if (G && G.mode === 'tap') { if (Math.abs(q.x - p.x) > 4) { G.moved = true; clearTimeout(G.wait); } if (G.moved) sc.scrollLeft = sl0 - (q.x - p.x); } else moveTo(q.x); };
+  const off = () => { hold = false; removeEventListener('pointermove', mv); removeEventListener('pointerup', up); removeEventListener('pointercancel', no); };
+  const up = (ev) => { off(); const q = local(ev); end(q.x, q.y); }, no = () => { off(); drop(); };
+  addEventListener('pointermove', mv); addEventListener('pointerup', up); addEventListener('pointercancel', no);
 }

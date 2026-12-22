@@ -1,10 +1,10 @@
 // Exportación en máxima calidad: renderizado fotograma a fotograma + WebCodecs (H.264/HEVC + AAC) en MP4.
-import { S, h, icon, $, toast, fmt, fmtBytes, canvasSize, projDur, clamp, changed, touch, ac, IN_CLAUDE } from './core.js';
+import { S, h, icon, $, toast, fmt, fmtBytes, canvasSize, projDur, clamp, changed, ac, IN_CLAUDE } from './core.js';
 import { openSheet, closeSheet, seg, slider, note, label, toggleRow } from './kit.js';
 import { MB, loadMB, getAudioBuffer, warmImage, imageNow, dropImages, seekEl } from './media.js';
 import { drawFrame, visualsAt, frameState, loadFonts, effAdj, shownSize } from './render.js';
 import { isNeutral } from './gl.js';
-import { audioItems, schedule, makeMaster, previewSource, syncVideos, pause } from './player.js';
+import { audioItems, mayClip, schedule, makeMaster, previewSource, syncVideos, viewT, pause } from './player.js';
 
 const RES = [[720, '720p'], [1080, '1080p'], [1440, '2K'], [2160, '4K']];
 export function videoBitrate(w, hh, fps, q, codec, mbps) {
@@ -33,6 +33,7 @@ export function openExport() {
   pause();
   const p = S.project, e = p.exp; const T = projDur();
   if (T <= 0) return toast('Añade algún vídeo o foto primero');
+  if (!p.main.length && !p.ovl.length) return toast('Solo hay audio: añade una foto o un vídeo para poder exportar');
   const d = directClip(); let direct = false;
   openSheet('Exportar', (b) => {
     const info = h('div', { class: 'note', style: { fontSize: '13px' } });
@@ -43,7 +44,7 @@ export function openExport() {
       $('#eRes').firstChild.textContent = (RES.find((r) => r[0] === e.res) || [0, '1080p'])[1].toUpperCase();
     };
     const set = (k) => (v) => { e[k] = isNaN(+v) ? v : +v; changed(); upd(); custom.style.display = e.q === 'custom' ? '' : 'none'; };
-    const custom = slider('Mbps', () => e.mbps || 30, (v) => { e.mbps = v; upd(); }, { min: 4, max: 150, step: 1, show: (v) => v + ' Mbps' });
+    const custom = slider('Mbps', () => e.mbps || 30, (v) => { e.mbps = v; upd(); }, { min: 4, max: 150, step: 1, show: (v) => v + ' Mbps', undo: false });
     custom.style.display = e.q === 'custom' ? '' : 'none';
     // aparece solo si se puede; se activa sola cuando recomprimir no aportaría nada
     const db = h('button', { class: 'btn sm', style: { marginBottom: '6px' } }, '⚡ Copia directa'), dn = note('Tu vídeo no tiene cambios de imagen: se copia tal cual, sin perder calidad y en segundos. Se ignoran resolución, fps y calidad.');
@@ -51,21 +52,22 @@ export function openExport() {
     db.onclick = () => setD(!direct); const rest = h('div');
     const codecSeg = seg([['avc', 'H.264 · compatible'], ['hevc', 'HEVC · más eficiente']], e.codec, set('codec'));
     b.append(
-      h('button', { class: 'btn sm', style: { marginBottom: '6px' }, onclick: () => { Object.assign(e, { res: 1080, fps: 30, q: 'max', codec: 'avc' }); changed(); closeSheet(); openExport(); } }, '★ Ajuste ideal para Instagram'),
+      h('button', { class: 'btn sm', style: { marginBottom: '6px' }, onclick: () => { Object.assign(e, { res: 1080, fps: Math.min(30, e.fps), q: 'max', codec: 'avc' }); changed(); closeSheet(); openExport(); } }, '★ Ajuste ideal para Instagram'),
       dBox, rest);
     rest.append(label('Resolución'), seg(RES, e.res, set('res')),
       label('Fotogramas por segundo'), seg([24, 25, 30, 50, 60].map((v) => [v, String(v)]), e.fps, set('fps')),
       label('Calidad'), seg([['high', 'Alta'], ['max', 'Máxima'], ['custom', 'A medida']], e.q, set('q')), custom,
       label('Códec'), codecSeg,
-      h('div', { style: { marginTop: '8px' } }, toggleRow('Modo compatible', () => e.mode === 'compat', (v) => { e.mode = v ? 'compat' : 'auto'; })),
+      h('div', { style: { marginTop: '8px' } }, toggleRow('Modo compatible', () => e.mode === 'compat', (v) => { e.mode = v ? 'compat' : 'auto'; changed(); }, { undo: false })),
       note('Usa «Modo compatible» solo si un vídeo sale con colores raros o falla la exportación: decodifica con el reproductor del sistema (más lento).'));
     b.append(info,
       h('button', { class: 'btn acc', style: { width: '100%', marginTop: '10px' }, onclick: () => { closeSheet(); runExport({ ...e, direct }); } }, icon('down'), 'Exportar vídeo'),
       note('Sin marca de agua. Mantén la app abierta y la pantalla encendida mientras exporta. Instagram trabaja a 1080 de ancho: exportar más grande no mejora allí, pero sí para guardarlo en tu galería.'));
     upd();
-    if (d) directStart(d).then((r) => { if (!r) return; r.input.dispose?.(); dBox.style.display = ''; if (Math.min(d.rec.w, d.rec.h) <= e.res && (d.rec.codec === 'avc' || e.codec === 'hevc')) setD(true); }).catch(() => {});
-    if (caps.hevc === null && MB) MB.canEncodeVideo('hevc', { width: 1920, height: 1080 }).then((ok) => { caps.hevc = ok; if (!ok) codecSeg.children[1].disabled = true, codecSeg.children[1].style.opacity = 0.35; }).catch(() => (caps.hevc = false));
-    else if (!caps.hevc) { codecSeg.children[1].disabled = true; codecSeg.children[1].style.opacity = 0.35; }
+    if (d) directStart(d).then((r) => { if (!r) return; r.input.dispose?.(); dBox.style.display = ''; if (d.rec.blind || (Math.min(d.rec.w, d.rec.h) <= e.res && (d.rec.codec === 'avc' || e.codec === 'hevc'))) setD(true); }).catch(() => {});
+    const hv = codecSeg.children[1], off = () => { hv.disabled = true; hv.style.opacity = 0.35; if (e.codec === 'hevc') { e.codec = 'avc'; codecSeg.paint('avc'); upd(); } };
+    if (caps.hevc === false) off(); // HEVC solo se ofrece si el dispositivo sabe crearlo
+    else if (caps.hevc === null) loadMB().then((m) => m && m.canEncodeVideo('hevc', { width: 1920, height: 1080 })).then((ok) => { caps.hevc = !!ok; if (!ok) off(); }).catch(off);
   });
 }
 
@@ -85,7 +87,7 @@ class ExportSource {
     const lists = new Map(); this.frameIds = []; this.starts = new Map();
     for (let i = 0; i < this.N; i++) {
       const ids = [];
-      for (const v of visualsAt(i / this.fps)) if (v.c.kind === 'video') {
+      for (const v of visualsAt((i + 0.5) / this.fps)) if (v.c.kind === 'video') { // a mitad del fotograma: nunca cae justo en la frontera entre dos imágenes
         let l = lists.get(v.c.id); if (!l) { lists.set(v.c.id, (l = { c: v.c, ts: [], last: i })); const a = Math.max(0, i - 20); this.starts.set(a, [...(this.starts.get(a) || []), v.c.id]); }
         l.ts.push(v.srcT); l.last = i; ids.push(v.c.id);
       }
@@ -139,19 +141,32 @@ class ExportSource {
   dispose() { for (const id of [...this.sinks.keys()]) this.drop(id); dropImages([...this.sizes.values()].filter((x) => x !== 1600)); }
 }
 
-async function mixAudio(T, sr = 48000) {
+export async function mixAudio(T, sr = 48000) {
   const items = audioItems(); if (!items.length) return null;
   const bufs = new Map(); await Promise.all([...new Set(items.map((x) => x.mid))].map(async (m) => bufs.set(m, await getAudioBuffer(m))));
   if (![...bufs.values()].some(Boolean)) return null;
   const Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   const off = new Off(2, Math.max(1, Math.ceil(T * sr)), sr);
-  schedule(off, makeMaster(off), items, 0, T, 0, (mid) => bufs.get(mid));
-  return off.startRendering();
+  schedule(off, off.destination, items, 0, T, 0, (mid) => bufs.get(mid));
+  return limit(await off.startRendering());
 }
+// Si la suma de sonidos se pasa del máximo, baja solo esos picos (con 5 ms de antelación y suavemente). Si no, no toca nada
+function limit(buf, top = 0.985) {
+  const ch = Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c)), n = buf.length, B = 48, m = Math.ceil(n / B), g = new Float32Array(m + 1).fill(1); let over = false;
+  for (let b = 0; b < m; b++) { let pk = 0; for (const d of ch) for (let i = b * B, z = Math.min(n, i + B); i < z; i++) { const v = Math.abs(d[i]); if (v > pk) pk = v; } if (pk > top) { g[b] = top / pk; over = true; } }
+  if (!over) return buf;
+  const w = new Float32Array(m + 1).fill(1); for (let b = 0; b <= m; b++) { let v = 1; for (let k = Math.max(0, b - 1); k <= Math.min(m, b + 5); k++) if (g[k] < v) v = g[k]; w[b] = v; }
+  for (let b = 1; b <= m; b++) w[b] = Math.min(w[b], w[b - 1] + (1 - w[b - 1]) * 0.012 + 1e-5); // recupera en unos 100 ms
+  for (let b = m - 1; b >= 0; b--) w[b] = Math.min(w[b], w[b + 1] + 0.12); // y baja sin saltos
+  for (const d of ch) for (let i = 0; i < n; i++) { const b = (i / B) | 0, f = (i % B) / B; d[i] = clamp(d[i] * (w[b] + (w[b + 1] - w[b]) * f), -1, 1); }
+  return buf;
+}
+const TMP = 'corte-export.mp4';
+export const dropTemp = async () => { try { await (await navigator.storage.getDirectory()).removeEntry(TMP); } catch {} }; // la exportación anterior no se queda ocupando sitio
 async function openTarget() {
   try {
     const root = await navigator.storage.getDirectory();
-    const fh = await root.getFileHandle('corte-export.mp4', { create: true });
+    const fh = await root.getFileHandle(TMP, { create: true });
     if (!fh.createWritable) throw new Error('sin createWritable');
     const w = await fh.createWritable();
     return { target: new MB.StreamTarget(w, { chunked: true }), file: async () => fh.getFile(), fast: false };
@@ -179,17 +194,21 @@ const safeName = (s) => (s || 'video').normalize('NFC').replace(/[^\p{L}\p{N} ._
 export async function runExport(cfg) {
   const p = S.project, T = projDur();
   let [W, H] = canvasSize(p.ratio, cfg.res), fps = cfg.fps, codec = cfg.codec;
-  const N = Math.max(1, Math.round(T * fps));
   await loadMB();
   if (cfg.direct && MB && (await runDirect(p, T))) return;
+  if ([...p.main, ...p.ovl].some((c) => c.mid && S.media.get(c.mid)?.blind)) return toast('Este navegador no puede leer uno de los vídeos (HEVC): solo se puede exportar con «Copia directa». Desde el iPhone se exporta sin límites.', 7000);
   if (typeof VideoEncoder === 'undefined' || !MB) return runRealtime(cfg, W, H);
   let vb = videoBitrate(W, H, fps, cfg.q, codec, cfg.mbps);
-  if (codec === 'hevc' && !(await MB.canEncodeVideo('hevc', { width: W, height: H }).catch(() => false))) { codec = 'avc'; vb = videoBitrate(W, H, fps, cfg.q, codec, cfg.mbps); toast('HEVC no disponible: uso H.264'); }
-  while (!(await MB.canEncodeVideo(codec, { width: W, height: H }).catch(() => false))) {
+  const fits = () => MB.canEncodeVideo(codec, { width: W, height: H, frameRate: fps, quality: new MB.Quality({ bitrate: vb }) }).catch(() => false);
+  if (codec === 'hevc' && !(await fits())) { codec = 'avc'; vb = videoBitrate(W, H, fps, cfg.q, codec, cfg.mbps); toast('HEVC no disponible: uso H.264'); }
+  while (!(await fits())) { // se baja lo mínimo: primero el bitrate, luego los fotogramas, luego la resolución
+    if (vb > 50e6) { vb = 50e6; continue; }
+    if (fps > 30) { fps = 30; vb = videoBitrate(W, H, fps, cfg.q, codec, cfg.mbps); toast('Este dispositivo no puede con tantos fotogramas a esta resolución: exporto a 30 fps', 4500); continue; }
     const lower = RES.map((r) => r[0]).filter((r) => r < Math.min(W, H)).pop();
     if (!lower) return toast('Este navegador no puede codificar vídeo');
     [W, H] = canvasSize(p.ratio, lower); vb = videoBitrate(W, H, fps, cfg.q, codec, cfg.mbps); toast(`Resolución reducida a ${lower}p por el dispositivo`);
   }
+  const N = Math.max(1, Math.round(T * fps));
   const ui = progressUI(`${W} × ${H} · ${fps} fps · ${codec === 'hevc' ? 'HEVC' : 'H.264'}`);
   let lock = null; try { lock = await navigator.wakeLock?.request('screen'); } catch {}
   const src = new ExportSource(W, H, fps, N, cfg.mode);
@@ -214,8 +233,8 @@ export async function runExport(cfg) {
     for (let i = 0; i < N; i++) {
       if (cancelled) throw new Error('cancelado');
       await src.prepare(i);
-      const st = frameState(i / fps), key = st.dyn || st.vids.length ? null : st.key;
-      if (key === null || key !== last) drawFrame(ctx, W, H, i / fps, src); last = key; // si nada se mueve, vale el fotograma anterior
+      const t = (i + 0.5) / fps, st = frameState(t), key = st.dyn || st.vids.length ? null : st.key;
+      if (key === null || key !== last) drawFrame(ctx, W, H, t, src); last = key; // si nada se mueve, vale el fotograma anterior
       await vsrc.add(i / fps, 1 / fps); ui.set(i / N);
     }
     vsrc.close(); await sound; ui.set(1, 'Finalizando el archivo…');
@@ -268,24 +287,24 @@ async function runRealtime(cfg, W, H) {
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; const ctx = canvas.getContext('2d', { alpha: false });
   await loadFonts(p.ovl.filter((o) => o.type === 'text'));
   const stream = canvas.captureStream(cfg.fps), actx = ac(); await actx.resume();
-  const dest = actx.createMediaStreamDestination(), comp = actx.createDynamicsCompressor(); comp.connect(dest);
-  const items = audioItems(); for (const it of items) await getAudioBuffer(it.mid);
+  const dest = actx.createMediaStreamDestination(), items = audioItems(), comp = mayClip(items) ? makeMaster(actx, dest) : dest, view = Object.create(previewSource, { still: { value: null }, maxSide: { value: 4096 } });
+  for (const it of items) await getAudioBuffer(it.mid);
   dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
   const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: videoBitrate(W, H, cfg.fps, cfg.q, 'avc', cfg.mbps), audioBitsPerSecond: 256000 });
   const chunks = []; rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   const done = new Promise((r) => (rec.onstop = r));
-  syncVideos(0, false); await new Promise((r) => setTimeout(r, 600));
+  syncVideos(0, false); await Promise.all(p.ovl.filter((o) => o.artMid).map((o) => warmImage(o.artMid, 600))); await new Promise((r) => setTimeout(r, 600));
   const at = actx.currentTime + 0.3; const nodes = schedule(actx, comp, items, 0, T, at, (mid) => S.media.get(mid)?._ab);
   rec.start(250);
   await new Promise((res) => {
     const tick = () => {
       const t = actx.currentTime - at;
       if (cancelled || t >= T) return res();
-      if (t >= 0) { syncVideos(t, true); drawFrame(ctx, W, H, t, previewSource); ui.set(t / T); } else drawFrame(ctx, W, H, 0, previewSource);
+      if (t >= 0) { syncVideos(t, true); drawFrame(ctx, W, H, t, view); ui.set(t / T); } else drawFrame(ctx, W, H, 0, view);
       requestAnimationFrame(tick);
     }; tick();
   });
-  rec.stop(); nodes.forEach((n) => { try { n.stop(); } catch {} }); syncVideos(0, false); await done;
+  rec.stop(); nodes.forEach((n) => { try { n.stop(); } catch {} }); syncVideos(viewT(), false); await done;
   ui.close(); if (cancelled) return;
   const type = (mime || 'video/mp4').split(';')[0];
   showResult(new File(chunks, `${safeName(p.name)}.${type.includes('webm') ? 'webm' : 'mp4'}`, { type }), { W, H, fps: cfg.fps, codec: 'tiempo real' });
@@ -296,7 +315,7 @@ function showResult(file, m) {
   const ex = $('#exp'); ex.innerHTML = ''; ex.classList.add('on');
   const url = URL.createObjectURL(file);
   const v = h('video', { src: url, controls: true, playsinline: true, loop: true });
-  const canShare = !IN_CLAUDE && !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  const canShare = !IN_CLAUDE && matchMedia('(pointer: coarse)').matches && !!(navigator.canShare && navigator.canShare({ files: [file] })); // en ordenador, descarga directa
   const viaClaude = IN_CLAUDE && typeof window.claude?.use === 'function';
   const saveClaude = async () => {
     const d = await window.claude.use('downloads'); if (!d) return toast('Guardar no está disponible aquí');
@@ -304,13 +323,13 @@ function showResult(file, m) {
     catch (e) { if (e && e.code === 'declined') return; toast(e && e.code === 'host_unavailable' ? 'Abre Corte en el navegador para guardar el vídeo' : 'No se pudo guardar: ' + ((e && e.message) || e)); }
   };
   const save = async () => { try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') toast('No se pudo abrir el menú de compartir'); } };
-  const a = h('a', { href: url, download: file.name, class: 'btn', style: { textDecoration: 'none' } }, icon('down'), 'Descargar');
+  const a = h('a', { href: url, download: file.name, class: 'btn' + (canShare ? '' : ' acc'), style: { textDecoration: 'none' } }, icon('down'), 'Descargar');
   ex.append(
     h('div', { class: 'wrap' }, v,
       h('div', {}, h('b', { style: { fontSize: '18px' } }, '¡Vídeo listo!'), h('div', { class: 'mut', style: { fontSize: '13px', marginTop: '4px' } },
         `${m.W} × ${m.H} · ${m.fps} fps · ${m.codec === 'hevc' ? 'HEVC' : m.codec === 'avc' ? 'H.264' : m.codec}${m.direct ? ' · imagen original' : m.vb ? ' · ' + Math.round(m.vb / 1e6) + ' Mbps' : ''}${m.acodec ? ' · ' + m.acodec.toUpperCase() + ' ' + Math.round(m.abr / 1000) + ' kbps' : ''} · ${fmtBytes(file.size)}`)),
       h('div', { class: 'acts' }, viaClaude ? h('button', { class: 'btn acc', onclick: saveClaude }, icon('down'), 'Guardar vídeo') : canShare ? h('button', { class: 'btn acc', onclick: save }, icon('share'), 'Guardar o compartir') : null, viaClaude ? null : a),
-      h('div', { class: 'note', style: { maxWidth: '420px' } }, canShare || viaClaude ? 'En el menú, elige «Guardar vídeo» para tenerlo en Fotos. ' : 'Se guardará en Descargas (app Archivos); desde ahí puedes pasarlo a Fotos. ',
+      h('div', { class: 'note', style: { maxWidth: '420px' } }, canShare || viaClaude ? 'En el menú, elige «Guardar vídeo» para tenerlo en Fotos. ' : 'Se guarda en tu carpeta de Descargas. ',
         'Para que Instagram no lo comprima de más: Ajustes y privacidad › Calidad de archivos multimedia › activa «Subir con la calidad más alta».')),
-    h('button', { class: 'btn', onclick: () => { v.pause(); URL.revokeObjectURL(url); ex.classList.remove('on'); ex.innerHTML = ''; } }, 'Volver al editor'));
+    h('button', { class: 'btn', onclick: () => { v.pause(); v.removeAttribute('src'); v.load(); setTimeout(() => URL.revokeObjectURL(url), 60e3); ex.classList.remove('on'); ex.innerHTML = ''; } }, 'Volver al editor'));
 }

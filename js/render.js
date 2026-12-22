@@ -1,5 +1,5 @@
 // Compositor: dibuja un fotograma del proyecto en un canvas (vista previa y exportación usan el mismo código).
-import { S, layoutMain, activeMain, ovDur, clamp, lerp } from './core.js';
+import { S, layoutMain, activeMain, ovDur, clamp } from './core.js';
 import { grade, isNeutral, ADJ_KEYS } from './gl.js';
 
 export const FILTERS = [
@@ -119,12 +119,12 @@ export function frameState(t, L = layoutMain()) {
 }
 
 // ---------- fondo ----------
-let tiny = null, mid = null, lastBg = { id: null, at: 0 };
+let group = null, tiny = null, mid = null, lastBg = { id: null, at: 0 };
 const stillBg = new Map();
-function drawBg(ctx, W, H, fr) {
+function drawBg(ctx, W, H, fr, alpha = 1) {
   const bg = S.project.bg || {};
-  if (bg.mode !== 'blur' || !fr) { ctx.fillStyle = bg.color || '#000'; ctx.fillRect(0, 0, W, H); return; }
-  ctx.save(); ctx.imageSmoothingQuality = 'high';
+  if (bg.mode !== 'blur' || !fr) { ctx.globalAlpha = 1; ctx.fillStyle = bg.color || '#000'; ctx.fillRect(0, 0, W, H); return; }
+  ctx.save(); ctx.globalAlpha = alpha; ctx.imageSmoothingQuality = 'high';
   if (fr.still) { // el fondo de una foto no cambia: se calcula una vez
     const key = fr.still + ':' + W + 'x' + H; let c = stillBg.get(key);
     if (!c) { c = document.createElement('canvas'); c.width = W; c.height = H; paintBlur(c.getContext('2d'), W, H, fr); stillBg.set(key, c); if (stillBg.size > 2) stillBg.delete(stillBg.keys().next().value); }
@@ -169,7 +169,7 @@ function gradeStill(fr, adj, side) {
   const key = fr.still + '|' + side + '|' + ADJ_KEYS.map((k) => (adj[k] || 0).toFixed(3)).join();
   let e = graded.get(key);
   if (e && e.cv) { graded.delete(key); graded.set(key, e); return e.cv; }
-  const w = fr.el.width || fr.w, h = fr.el.height || fr.h, gc = grade(fr.el, w, h, adj, side); if (!gc) return null;
+  const w = fr.el.width || fr.w, h = fr.el.height || fr.h, gc = grade(fr.el, w, h, adj, side, fr.opaque); if (!gc) return null;
   if (!e) { graded.set(key, { cv: null }); if (!fr.now) return gc; } // la copia se hace a la segunda (no mientras se mueve un deslizador)
   const cv = document.createElement('canvas'); cv.width = gc.width; cv.height = gc.height; cv.getContext('2d').drawImage(gc, 0, 0); graded.set(key, { cv });
   while (graded.size > (cv.width * cv.height > 3e6 ? 2 : 6)) graded.delete(graded.keys().next().value); return cv;
@@ -186,7 +186,7 @@ function drawVisual(ctx, W, H, c, local, fr, src, an, tx = {}) {
   if (c.kb) { const p = clamp(local / dur, 0, 1); k *= c.kb === 1 ? 1 + 0.14 * p : 1.14 - 0.14 * p; }
   let f = fr; const adj = effAdj(c);
   if (!isNeutral(adj)) {
-    const side = src.exact ? src.maxSide : Math.min(src.maxSide, Math.ceil(Math.max(g.w, g.h) / 64) * 64), gc = fr.still ? gradeStill(fr, adj, side) : grade(fr.el, fr.el.videoWidth || fr.el.width || fr.w, fr.el.videoHeight || fr.el.height || fr.h, adj, side);
+    const side = src.exact ? src.maxSide : Math.min(src.maxSide, Math.ceil(Math.max(g.w, g.h) / 64) * 64), gc = fr.still ? gradeStill(fr, adj, side) : grade(fr.el, fr.el.videoWidth || fr.el.width || fr.w, fr.el.videoHeight || fr.el.height || fr.h, adj, side, fr.opaque);
     if (gc) f = { el: gc };
   }
   const rot = g.rot + an.r + (tx.r || 0), cx = g.cx + an.dx + (tx.dx || 0), cy = g.cy + an.dy + (tx.dy || 0);
@@ -200,18 +200,33 @@ function drawVisual(ctx, W, H, c, local, fr, src, an, tx = {}) {
 }
 
 // ---------- texto, stickers y tarjeta de canción ----------
+const seg = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('es', { granularity: 'grapheme' }) : null;
+const letters = (s) => (seg ? Array.from(seg.segment(s), (x) => x.segment) : Array.from(s));
+const measured = new Map();
 function textMetrics(ctx, o, W) {
-  const px = o.size * W, lines = (o.upper ? o.text.toUpperCase() : o.text).split('\n');
+  const px = o.size * W, key = [W, o.text, o.font, o.weight, o.italic, o.upper, o.size, o.spacing, fontRev].join('¦');
   ctx.font = fontSpec(o, px);
   if ('letterSpacing' in ctx) ctx.letterSpacing = (o.spacing || 0) * px + 'px';
-  const ws = lines.map((l) => ctx.measureText(l || ' ').width), lh = px * 1.2;
-  return { px, lines, ws, lh, w: Math.max(...ws, px * 0.5), h: lines.length * lh };
+  let m = measured.get(key); if (m) return m;
+  const max = W * 0.94, wide = (s) => ctx.measureText(s).width, lines = []; // lo que no cabe a lo ancho pasa a la línea siguiente
+  for (const l of (o.upper ? o.text.toUpperCase() : o.text).split('\n')) {
+    if (wide(l) <= max) { lines.push(l); continue; }
+    let cur = '';
+    for (const w of l.match(/\S+\s*|\s+/g) || []) {
+      if (cur && wide((cur + w).trimEnd()) > max) { lines.push(cur.trimEnd()); cur = ''; }
+      if (wide(w.trimEnd()) <= max) { cur += w; continue; }
+      for (const c of letters(w)) { if (cur && wide(cur + c) > max) { lines.push(cur); cur = ''; } cur += c; } // una palabra larguísima se parte
+    }
+    lines.push(cur.trimEnd());
+  }
+  const ws = lines.map((l) => wide(l || ' ')), lh = px * 1.2;
+  m = { px, lines, ws, lh, w: Math.max(...ws, px * 0.5), h: lines.length * lh }; measured.set(key, m); if (measured.size > 80) measured.delete(measured.keys().next().value); return m;
 }
 function rr(ctx, x, y, w, h, r) { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); }
 function drawTextBody(ctx, o, m, chars) {
   const { px, lines, ws, lh, w, h } = m, pad = px * 0.28;
-  let left = Math.round(lines.reduce((a, l) => a + l.length, 0) * chars);
-  const shown = lines.map((l) => { if (chars >= 1) return l; const s = l.slice(0, Math.max(0, left)); left -= l.length; return s; });
+  let shown = lines;
+  if (chars < 1) { const ls = lines.map(letters); let left = Math.round(ls.reduce((a, l) => a + l.length, 0) * chars); shown = ls.map((l) => { const s = l.slice(0, Math.max(0, left)).join(''); left -= l.length; return s; }); }
   ctx.textBaseline = 'middle';
   const xOf = (i) => (o.align === 'left' ? -w / 2 : o.align === 'right' ? w / 2 - ws[i] : -ws[i] / 2);
   if (o.bgMode === 'block' && shown.some(Boolean)) { ctx.fillStyle = o.bgColor; rr(ctx, -w / 2 - pad, -h / 2 - pad * 0.6, w + pad * 2, h + pad * 1.2, px * 0.3); ctx.fill(); }
@@ -262,14 +277,14 @@ function paintLayer(ctx, o, W, src, chars) {
 // Sombras, contornos y brillos son caros: cada capa se dibuja una vez en su propia imagen y se reutiliza
 const layers = new WeakMap();
 function layerImage(ctx, o, W, H, src) {
-  const key = [W, o.scale, o.rot, fontRev, o.type === 'text' ? [o.text, o.font, o.weight, o.italic, o.upper, o.size, o.color, o.align, o.spacing, o.stroke, o.strokeColor, o.bgMode, o.bgColor, o.shadow, o.glow].join('¦') : o.type === 'sticker' ? o.emoji + o.size : [o.title, o.artist, !!(o.artMid && src.img(o.artMid))].join('¦')].join('|');
+  const key = [W, o.scale, o.rot, !!o.flip, fontRev, o.type === 'text' ? [o.text, o.font, o.weight, o.italic, o.upper, o.size, o.color, o.align, o.spacing, o.stroke, o.strokeColor, o.bgMode, o.bgColor, o.shadow, o.glow].join('¦') : o.type === 'sticker' ? o.emoji + o.size : [o.title, o.artist, !!(o.artMid && src.img(o.artMid))].join('¦')].join('|');
   const e = layers.get(o);
   if (e && e.key === key) { if (e.cv) return e; } else { layers.set(o, { key }); if (!src.exact) return null; } // a la segunda vez igual, se guarda
   const b = layerBox(ctx, o, W, H), px = (o.size || 0) * W * o.scale, m = o.type === 'song' ? b.h * 0.6 : px * (o.glow ? 1.3 : 0.7) + (o.stroke || 0) * px * 0.15 + 4, a = (o.rot * Math.PI) / 180;
   const bw = b.w + m * 2, bh = b.h + m * 2, w = Math.ceil(Math.abs(bw * Math.cos(a)) + Math.abs(bh * Math.sin(a))), h = Math.ceil(Math.abs(bw * Math.sin(a)) + Math.abs(bh * Math.cos(a)));
   if (w * h > W * H * 2.5) return null; // demasiado grande: se dibuja directamente
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const x = cv.getContext('2d'), cx = Math.round(w / 2), cy = Math.round(h / 2);
-  x.translate(cx, cy); x.rotate(a); x.scale(o.scale, o.scale); paintLayer(x, o, W, src, 1);
+  x.translate(cx, cy); x.rotate(a); x.scale(o.flip ? -o.scale : o.scale, o.scale); paintLayer(x, o, W, src, 1);
   const out = { key, cv, cx, cy }; layers.set(o, out); return out;
 }
 function drawLayer(ctx, W, H, o, t, src) {
@@ -278,7 +293,7 @@ function drawLayer(ctx, W, H, o, t, src) {
   ctx.save(); ctx.globalAlpha = alpha;
   if (im && an.s === 1 && !an.r) { const still = !an.dx && !an.dy; ctx.drawImage(im.cv, still ? Math.round(x) - im.cx : x - im.cx, still ? Math.round(y) - im.cy : y - im.cy); }
   else if (im) { ctx.translate(x, y); ctx.rotate((an.r * Math.PI) / 180); ctx.scale(an.s, an.s); ctx.imageSmoothingQuality = 'high'; ctx.drawImage(im.cv, -im.cx, -im.cy); }
-  else { ctx.translate(x, y); ctx.rotate(((o.rot + an.r) * Math.PI) / 180); ctx.scale(o.scale * an.s, o.scale * an.s); paintLayer(ctx, o, W, src, an.chars); }
+  else { ctx.translate(x, y); ctx.rotate(((o.rot + an.r) * Math.PI) / 180); ctx.scale(o.scale * an.s * (o.flip ? -1 : 1), o.scale * an.s); paintLayer(ctx, o, W, src, an.chars); }
   ctx.restore();
 }
 
@@ -295,22 +310,28 @@ export function drawFrame(ctx, W, H, t, src) {
     if (!b) { const an = animOf(src, a.c, la, a.d, W, H); if (!covers(a.c, fa, W, H, an)) drawBg(ctx, W, H, fa); drawVisual(ctx, W, H, a.c, la, fa, src, an); }
     else {
       const dom = pr < 0.5 ? fa : fb, e = ease(pr);
+      // un clip con su fondo, como una sola imagen (desplazada)
+      const whole = (c, en, fr, local, dx = 0, dy = 0) => { const an = animOf(src, en.c, local, en.d, W, H); c.save(); c.translate(Math.round(dx), Math.round(dy)); if (!covers(en.c, fr, W, H, an)) drawBg(c, W, H, fr); drawVisual(c, W, H, en.c, local, fr, src, an); c.restore(); };
       switch (am.type) {
         case 'black': case 'white': {
-          drawBg(ctx, W, H, dom); if (pr < 0.5) main(a, fa, la); else main(b, fb, lb);
+          if (pr < 0.5) whole(ctx, a, fa, la); else whole(ctx, b, fb, lb);
           ctx.fillStyle = am.type === 'black' ? '#000' : '#fff'; ctx.globalAlpha = 1 - Math.abs(pr - 0.5) * 2; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; break;
         }
-        case 'slideL': drawBg(ctx, W, H, dom); main(a, fa, la, { dx: -e * W }); main(b, fb, lb, { dx: (1 - e) * W }); break;
-        case 'slideU': drawBg(ctx, W, H, dom); main(a, fa, la, { dy: -e * H }); main(b, fb, lb, { dy: (1 - e) * H }); break;
-        case 'zoom': drawBg(ctx, W, H, dom); main(a, fa, la, { s: 1 + e * 0.6, a: 1 - pr }); main(b, fb, lb, { s: 0.85 + 0.15 * e, a: pr }); break;
+        case 'slideL': whole(ctx, a, fa, la, -Math.round(e * W)); whole(ctx, b, fb, lb, W - Math.round(e * W)); break;
+        case 'slideU': whole(ctx, a, fa, la, 0, -Math.round(e * H)); whole(ctx, b, fb, lb, 0, H - Math.round(e * H)); break;
+        case 'zoom': drawBg(ctx, W, H, fa); drawBg(ctx, W, H, fb, pr); main(a, fa, la, { s: 1 + e * 0.6, a: 1 - pr }); main(b, fb, lb, { s: 0.85 + 0.15 * e, a: pr }); break;
         case 'spin': drawBg(ctx, W, H, dom); if (pr < 0.5) main(a, fa, la, { r: e * 180, s: 1 - pr }); else main(b, fb, lb, { r: (e - 1) * 180, s: pr }); break;
         case 'wipe': case 'circle': {
-          drawBg(ctx, W, H, fa); main(a, fa, la);
-          ctx.save(); ctx.beginPath();
+          whole(ctx, a, fa, la); ctx.save(); ctx.beginPath();
           if (am.type === 'wipe') ctx.rect(0, 0, W * e, H); else ctx.arc(W / 2, H / 2, (e * Math.hypot(W, H)) / 2, 0, Math.PI * 2);
-          ctx.clip(); drawBg(ctx, W, H, fb); main(b, fb, lb); ctx.restore(); break;
+          ctx.clip(); whole(ctx, b, fb, lb); ctx.restore(); break;
         }
-        default: drawBg(ctx, W, H, dom); main(a, fa, la); main(b, fb, lb, { a: pr });
+        default: { // fundido: el segundo clip se compone aparte, con su fondo, y aparece entero sobre el primero
+          whole(ctx, a, fa, la);
+          if (fb && covers(b.c, fb, W, H, IDLE) && (!b.c.anIn || b.c.anIn === 'none')) { main(b, fb, lb, { a: pr }); break; }
+          group ||= document.createElement('canvas'); if (group.width !== W || group.height !== H) { group.width = W; group.height = H; }
+          const x = group.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; whole(x, b, fb, lb); ctx.globalAlpha = pr; ctx.drawImage(group, 0, 0); ctx.globalAlpha = 1;
+        }
       }
     }
   }

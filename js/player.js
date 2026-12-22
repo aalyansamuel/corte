@@ -3,7 +3,10 @@ import { S, bus, ac, unlockAudio, layoutMain, projDur, ovDur, clamp, RATIOS } fr
 import { drawFrame, visualsAt, frameState } from './render.js';
 import { getAudioBuffer, imageNow, warmImage } from './media.js';
 
-export const PV = { canvas: null, ctx: null, W: 0, H: 0, q: 1 }; // q: nitidez durante la reproducción (baja sola si el móvil no llega)
+export const PV = { canvas: null, ctx: null, W: 0, H: 0, q: 1, peek: null, ratio: '' }; // q: nitidez durante la reproducción (baja sola si el móvil no llega)
+// instante que se ve: el del cabezal o, al recortar, el del borde que se está moviendo. Al final del todo se queda en la última imagen
+export const viewT = () => Math.max(0, Math.min(PV.peek ?? S.t, projDur() - 1e-3));
+export function peek(t) { if (PV.peek === t) return; PV.peek = t; if (S.project && !S.playing) { syncVideos(viewT(), false); requestDraw(); } }
 const els = new Map(); // clipId -> <video>
 let raf = 0, dirty = false, clock = null, voices = [], master = null, fresh = false, lastKey = '', aheadAt = 0;
 
@@ -12,13 +15,17 @@ export function initPlayer() {
   new ResizeObserver(() => resizePreview()).observe(document.getElementById('stage'));
   document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
   if (document.fonts) document.fonts.addEventListener('loadingdone', () => requestDraw());
-  bus.on('change', () => { syncVideos(S.t, S.playing); requestDraw(); if (S.playing) restartAudioSoon(); });
+  bus.on('change', () => {
+    if (S.project.ratio !== PV.ratio) resizePreview(); // también al deshacer un cambio de formato
+    if (!S.grab && S.t > projDur()) { S.t = projDur(); bus.emit('time'); } // el cabezal no se queda fuera si el montaje se acorta
+    syncVideos(S.playing ? S.t : viewT(), S.playing); requestDraw(); if (S.playing) restartAudioSoon();
+  });
   bus.on('media', () => { requestDraw(); if (S.playing) restartAudioSoon(); });
   bus.on('thumb', () => { if (!S.playing) requestDraw(); });
 }
 export function resizePreview() {
   const st = document.getElementById('stage'); if (!S.project || !st.clientWidth) return;
-  const [a, b] = RATIOS[S.project.ratio]; const pad = 12;
+  const [a, b] = RATIOS[S.project.ratio] || [9, 16]; const pad = 12; PV.ratio = S.project.ratio;
   const aw = st.clientWidth - pad * 2, ah = st.clientHeight - pad * 2;
   const s = Math.min(aw / a, ah / b), cw = Math.floor(a * s), ch = Math.floor(b * s);
   const dpr = Math.min(window.devicePixelRatio || 1, 3), k = Math.min(dpr, 1280 / Math.max(cw, ch)) * (S.playing ? PV.q : 1);
@@ -51,7 +58,7 @@ function el(c, act) {
   v = document.createElement('video'); v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto'; v._mid = c.mid;
   v.src = rec.url; document.getElementById('vhost').append(v);
   v.addEventListener('seeked', () => { if (v._want != null && !S.playing) { const w = v._want; v._want = null; if (Math.abs(v.currentTime - w) > 0.03) { if (scrubbing && v.fastSeek) v.fastSeek(w); else v.currentTime = w; } } requestDraw(); });
-  v.addEventListener('loadeddata', () => { requestDraw(); syncVideos(S.t, S.playing); });
+  v.addEventListener('loadeddata', () => { requestDraw(); syncVideos(S.playing ? S.t : viewT(), S.playing); });
   watch(v); nurse(v, rec); els.set(c.id, v); return v;
 }
 function dropEl(id) { const v = els.get(id); if (!v) return; v._watch = false; if (v._url) URL.revokeObjectURL(v._url); try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} v.remove(); els.delete(id); }
@@ -59,6 +66,14 @@ function thumbFallback(c, srcT) {
   const rec = S.media.get(c.mid); const th = rec && rec.thumbImgs; if (!th || !th.length) return null;
   let best = th[0]; for (const x of th) if (Math.abs(x.t - srcT) < Math.abs(best.t - srcT)) best = x;
   return best.img.complete && best.img.naturalWidth ? { el: best.img, w: best.img.naturalWidth, h: best.img.naturalHeight } : null;
+}
+// vídeo que este navegador no sabe enseñar (HEVC en algunos ordenadores): se avisa en su sitio en vez de dejarlo en negro
+function blindFrame(r) {
+  if (!r._note) {
+    const c = (r._note = document.createElement('canvas')), k = 720 / Math.max(r.w, r.h); c.width = Math.round(r.w * k); c.height = Math.round(r.h * k); const x = c.getContext('2d');
+    x.fillStyle = '#1b1b1f'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#b9b9c2'; x.font = '600 24px -apple-system,sans-serif'; x.textAlign = 'center'; x.fillText('Vista previa no disponible', c.width / 2, c.height / 2 - 8); x.fillText('en este navegador', c.width / 2, c.height / 2 + 24);
+  }
+  return { el: r._note, w: r.w, h: r.h, opaque: true, still: r.id };
 }
 export const previewSource = {
   maxSide: 1280,
@@ -70,6 +85,7 @@ export const previewSource = {
       if (!im) { warmImage(c.mid, 1600).then(requestDraw).catch(() => {}); const rec = S.media.get(c.mid); const t = rec && rec.thumbImgs && rec.thumbImgs[0]; return t && t.img.naturalWidth ? { el: t.img, w: t.img.naturalWidth, h: t.img.naturalHeight } : null; }
       const r = S.media.get(c.mid); return { el: im, w: im.width, h: im.height, still: c.mid, opaque: r.opaque ?? /jpe?g|heic|heif/i.test(r.type) };
     }
+    const r = S.media.get(c.mid); if (r?.blind) return blindFrame(r);
     const v = els.get(c.id) || el(c);
     if (v && v.readyState >= 2 && v.videoWidth) return { el: v, w: v.videoWidth, h: v.videoHeight, opaque: true, bgId: S.playing ? c.id : null };
     return thumbFallback(c, wantAt.get(c.id) ?? c.in);
@@ -82,7 +98,7 @@ export function syncVideos(t, playing, L = S.project && layoutMain()) {
   const act = visualsAt(t, L), keep = new Set(), now = performance.now(); stuck = false;
   for (const { c } of act) if (c.kind === 'video') keep.add(c.id);
   for (const { c, srcT } of act) {
-    if (c.kind !== 'video') continue; wantAt.set(c.id, srcT);
+    if (c.kind !== 'video' || S.media.get(c.mid)?.blind) continue; wantAt.set(c.id, srcT);
     const v = el(c, keep); if (!v || v.readyState < 2) stuck = true; if (!v || v.readyState < 1) continue;
     v._next = null;
     if (playing) {
@@ -101,33 +117,43 @@ export function syncVideos(t, playing, L = S.project && layoutMain()) {
   if (playing && now - aheadAt > 200) { // deja preparado el siguiente clip
     aheadAt = now;
     for (const { c } of [...visualsAt(t + 0.7, L), ...visualsAt(t + 1.4, L)]) {
-      if (c.kind !== 'video' || keep.has(c.id)) continue;
+      if (c.kind !== 'video' || keep.has(c.id) || S.media.get(c.mid)?.blind) continue;
       if (act.some(({ c: a }) => a.mid === c.mid && a.speed === c.speed && Math.abs(a.out - c.in) < 0.04)) continue; // corte continuo: sigue el mismo reproductor
       const v = el(c, keep); keep.add(c.id); if (!v) continue; v._next = c.id;
       if (v.paused && !v.seeking && v.readyState >= 1 && Math.abs(v.currentTime - c.in) > 0.05) v.currentTime = c.in;
     }
   }
   for (const [id, v] of els) if (!keep.has(id) && !v.paused) v.pause();
-  if (els.size > 6) for (const id of [...els.keys()]) if (!keep.has(id) && els.size > 4) dropEl(id);
+  if (els.size > 6 && !S.grab) for (const id of [...els.keys()]) if (!keep.has(id) && els.size > 4) dropEl(id);
 }
 export function dropAllVideos() { wantAt.clear(); for (const id of [...els.keys()]) dropEl(id); }
 
 // ---------- audio ----------
 export function audioItems(p = S.project) {
-  const L = layoutMain(p), items = [];
+  const L = layoutMain(p), items = []; let prev = null;
   L.forEach((e, k) => {
-    const c = e.c; if (c.kind !== 'video' || c.mute || c.vol <= 0) return;
-    const prevTr = k > 0 ? L[k - 1].tr : 0;
-    items.push({ mid: c.mid, start: e.start, dur: e.d, in: c.in, speed: c.speed, vol: c.vol, fadeIn: Math.max(c.fadeIn || 0, prevTr), fadeOut: Math.max(c.fadeOut || 0, e.tr) });
+    const c = e.c; if (c.kind !== 'video' || c.mute || c.vol <= 0) { prev = null; return; }
+    const prevTr = k > 0 ? L[k - 1].tr : 0, fi = Math.max(c.fadeIn || 0, prevTr), fo = Math.max(c.fadeOut || 0, e.tr);
+    // un clip dividido suena como si siguiera entero: sin costuras en el corte
+    if (prev && prev.mid === c.mid && prev.speed === c.speed && prev.vol === c.vol && !prev.fadeOut && !fi && Math.abs(prev.in + prev.dur * prev.speed - c.in) < 2e-3) { prev.dur = e.end - prev.start; prev.fadeOut = fo; return; }
+    items.push((prev = { mid: c.mid, start: e.start, dur: e.d, in: c.in, speed: c.speed, vol: c.vol, fadeIn: fi, fadeOut: fo }));
   });
   for (const o of p.ovl) if (o.type === 'media' && o.kind === 'video' && !o.mute && o.vol > 0) items.push({ mid: o.mid, start: o.start, dur: ovDur(o), in: o.in, speed: o.speed, vol: o.vol, fadeIn: o.fadeIn || 0, fadeOut: o.fadeOut || 0 });
   for (const a of p.aud) if (a.vol > 0) items.push({ mid: a.mid, start: a.start, dur: a.dur, in: a.in, speed: a.speed || 1, vol: a.vol, fadeIn: a.fadeIn || 0, fadeOut: a.fadeOut || 0 });
   return items;
 }
-export function makeMaster(ctx) {
-  const comp = ctx.createDynamicsCompressor();
+// ¿puede la mezcla pasarse de volumen? Con un solo sonido a la vez y sin subirlo, no: entonces suena tal cual, sin tocarlo
+export function mayClip(items) {
+  if (items.some((x) => x.vol > 1.001)) return true;
+  const s = [...items].sort((a, b) => a.start - b.start); let end = -1;
+  for (const x of s) { if (x.start < end - 1e-3) return true; end = Math.max(end, x.start + x.dur); }
+  return false;
+}
+export function makeMaster(ctx, out = ctx.destination) { // limitador para la escucha: solo actúa en los picos
+  const comp = ctx.createDynamicsCompressor(), g = ctx.createGain();
   comp.threshold.value = -1.5; comp.knee.value = 0; comp.ratio.value = 20; comp.attack.value = 0.002; comp.release.value = 0.15;
-  comp.connect(ctx.destination); return comp;
+  g.gain.value = Math.pow(10, (-1.425 * 0.6) / 20); // el compresor del navegador sube el volumen por su cuenta: se compensa
+  comp.connect(g); g.connect(out); return comp;
 }
 // programa las fuentes de audio; `at` es el tiempo del contexto que corresponde a t0
 export function schedule(ctx, dest, items, t0, T, at, bufOf) {
@@ -150,11 +176,10 @@ export function schedule(ctx, dest, items, t0, T, at, bufOf) {
 }
 function stopAudio() { for (const n of voices) { try { n.stop(); n.disconnect(); } catch {} } voices = []; }
 function startAudio(t0) {
-  stopAudio(); const ctx = ac(); master ||= makeMaster(ctx);
-  const items = audioItems();
+  stopAudio(); const ctx = ac(), at = ctx.currentTime + 0.08; if (silent) return at;
+  const items = audioItems(), dest = mayClip(items) ? (master ||= makeMaster(ctx)) : ctx.destination;
   for (const it of items) { const r = S.media.get(it.mid); if (r && !r._ab && !r._abP) getAudioBuffer(r).then((b) => { if (b) bus.emit('media', r.id); }); } // al terminar, el sonido se incorpora solo
-  const at = ctx.currentTime + 0.08;
-  voices = schedule(ctx, master, items, t0, projDur(), at, (mid) => S.media.get(mid)?._ab || null);
+  voices = schedule(ctx, dest, items, t0, projDur(), at, (mid) => S.media.get(mid)?._ab || null);
   return at;
 }
 let restartT = 0;
@@ -162,9 +187,10 @@ function restartAudioSoon() { clearTimeout(restartT); restartT = setTimeout(() =
 
 // ---------- transporte ----------
 let frames = 0, lastTs = 0, winT = 0;
-export function play() {
+let silent = false; // reproducir sin sonido (mientras se graba la voz)
+export function play(mute = false) {
   if (!S.project) return; const T = projDur(); if (T <= 0) return;
-  unlockAudio(); scrubbing = sliding = false;
+  silent = mute === true; if (silent) ac().resume().catch(() => {}); else unlockAudio(); scrubbing = sliding = false; PV.peek = null;
   if (S.t >= T - 0.05) S.t = 0;
   S.playing = true; clock = { t0: S.t, at: startAudio(S.t), p0: performance.now() }; lastTs = frames = fpsBefore = 0; dirty = true;
   if (PV.q < 1) resizePreview();
@@ -173,21 +199,21 @@ export function play() {
 export function pause() {
   if (!S.playing) return; S.playing = false; stopAudio();
   for (const v of els.values()) if (!v.paused) v.pause();
-  syncVideos(S.t, false); bus.emit('play'); if (PV.q < 1) resizePreview(); requestDraw();
+  syncVideos(viewT(), false); bus.emit('play'); if (PV.q < 1) resizePreview(); requestDraw();
 }
 export const toggle = () => (S.playing ? pause() : play());
 let scrubbing = false, sliding = false, settleT = 0, scrubT = 0, scrubAt = 0; // sliding: el dedo mueve la línea de tiempo; scrubbing: además, muy rápido
 export function seek(t, scrub = false) {
-  S.t = clamp(t, 0, projDur());
+  if (!S.project) return; S.t = clamp(t, 0, projDur()); PV.peek = null;
   if (scrub) { // arrastrando rápido: se salta a fotogramas clave y se afina al soltar
     const n = performance.now(); scrubbing = Math.abs(S.t - scrubT) / Math.max(1, n - scrubAt) > 0.004; scrubT = S.t; scrubAt = n;
-    sliding = true; clearTimeout(settleT); settleT = setTimeout(() => { sliding = false; if (S.playing) return; if (scrubbing) { scrubbing = false; syncVideos(S.t, false); } requestDraw(); }, 110);
+    sliding = true; clearTimeout(settleT); settleT = setTimeout(() => { sliding = false; if (S.playing) return; if (scrubbing) { scrubbing = false; syncVideos(viewT(), false); } requestDraw(); }, 110);
   } else scrubbing = sliding = false;
   bus.emit('time');
   if (S.playing) { clock = { t0: S.t, at: startAudio(S.t), p0: performance.now() }; syncVideos(S.t, true); }
-  else syncVideos(S.t, false);
+  else syncVideos(viewT(), false);
   // al deslizar solo se redibuja si cambia lo que se ve; cuando el vídeo entrega el fotograma nuevo, avisa él
-  const st = S.project ? frameState(S.t) : null; if (!scrub || !st || st.dyn || stuck || st.key !== lastKey) requestDraw(); if (st) lastKey = st.key;
+  const st = frameState(viewT()); if (!scrub || st.dyn || stuck || st.key !== lastKey) requestDraw(); lastKey = st.key;
 }
 // El tiempo lo marca el sonido. Mientras arranca (en iPhone tarda un poco la primera vez) se espera en el sitio;
 // si no llega a arrancar, se sigue con el reloj del sistema y el sonido se incorpora cuando pueda.
@@ -220,9 +246,9 @@ function loop(ts) {
   if (S.playing) {
     const T = projDur(); let t = now(); adapt(ts || performance.now());
     if (t >= T) { t = T; S.t = T; pause(); need = true; }
-    const L = layoutMain(); S.t = t; syncVideos(t, S.playing, L); bus.emit('time');
-    const st = frameState(t, L); if (st.dyn || st.key !== lastKey || (st.vids.length && (fresh || stuck || !HAS_FCB))) need = true; lastKey = st.key;
+    const L = layoutMain(); S.t = t; if (S.playing) syncVideos(t, true, L); bus.emit('time');
+    const st = frameState(viewT(), L); if (st.dyn || st.key !== lastKey || (st.vids.length && (fresh || stuck || !HAS_FCB))) need = true; lastKey = st.key;
   }
-  if (need || dirty) { dirty = fresh = false; drawFrame(PV.ctx, PV.W, PV.H, S.t, previewSource); bus.emit('drawn'); }
+  if (need || dirty) { dirty = fresh = false; drawFrame(PV.ctx, PV.W, PV.H, viewT(), previewSource); bus.emit('drawn'); }
   if (S.playing && !raf) raf = requestAnimationFrame(loop);
 }
