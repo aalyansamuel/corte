@@ -1,10 +1,11 @@
 // Paneles de edición (hojas inferiores) para clips, textos, stickers, audio y proyecto.
-import { S, h, icon, touch, changed, findSel, select, layoutMain, mainEnd, ovDur, toast, fmtS, mkText, mkSticker, mkAudio, isBlank, RATIOS, audioMode, IN_CLAUDE, busy, afterPaint } from './core.js';
+import { S, h, icon, touch, changed, findSel, select, layoutMain, mainEnd, ovDur, toast, fmtS, mkText, mkSticker, mkAudio, isBlank, RATIOS, IN_CLAUDE, busy, afterPaint } from './core.js';
 import { openSheet, closeSheet, sheetOpen, slider, strip, seg, colors, label, note, toggle, btn, btns, pickFiles } from './kit.js';
 import { FILTERS, ADJUST, TRANSITIONS, ANIMS, FONTS, effAdj, fontOf } from './render.js';
 import { grade } from './gl.js';
 import { importBlob, importFiles, getAudioBuffer } from './media.js';
 import { play, pause, seek } from './player.js';
+import { audioMode } from './sound.js';
 
 const cur = () => findSel()?.item;
 const guard = (fn) => (...a) => { const it = cur(); if (!it) { closeSheet(); return; } return fn(it, ...a); };
@@ -36,7 +37,7 @@ export function volumePanel() {
 // entrada, salida, unión con el clip siguiente y zoom lento, en un solo sitio
 export function animPanel(tab = 'in') {
   const s = findSel(), it0 = s?.item; if (!it0) return; let paint = null;
-  const next = s.k === 'main' && s.i < s.list.length - 1, tabs = [['in', 'Entrada'], ['out', 'Salida'], next && ['tr', 'Transición'], it0.kind === 'image' && ['kb', 'Zoom lento']].filter(Boolean);
+  const next = s.k === 'main' && s.i < s.list.length - 1, tabs = [['in', 'Entrada'], ['out', 'Salida'], next && ['tr', 'Transición'], it0.kind === 'image' && ['kb', 'Zoom']].filter(Boolean);
   openSheet(seg(tabs, tab, (v) => { tab = v; paint(); }), (body) => {
     paint = () => {
       body.replaceChildren();
@@ -114,7 +115,8 @@ export function durationPanel() {
 }
 // formato del vídeo y lo que se ve detrás cuando la imagen no lo llena (o se le ha quitado el fondo)
 export function canvasPanel(tab = 'ratio') {
-  const L = [['9:16', 'Reels, TikTok'], ['4:5', 'Instagram'], ['1:1', 'Cuadrado'], ['3:4', '3:4'], ['16:9', 'YouTube'], ['4:3', '4:3'], ['21:9', 'Cine']];
+  // los cinco primeros son los de Instagram: historias y reels, y publicaciones verticales, cuadradas y horizontales
+  const L = [['9:16', 'Historia o reel'], ['4:5', 'Publicación'], ['3:4', 'Publicación'], ['1:1', 'Cuadrada'], ['1.91:1', 'Horizontal'], ['16:9', 'YouTube'], ['4:3', 'Clásico'], ['21:9', 'Cine']].map(([v, n]) => [v, [n, h('small', {}, v.replace('.', ','))]]);
   let paint = null;
   openSheet(seg([['ratio', 'Formato'], ['bg', 'Fondo']], tab, (v) => { tab = v; paint(); }), (body) => {
     const setBg = (o) => { S.project.bg = { ...S.project.bg, ...o }; changed(); };
@@ -132,7 +134,7 @@ export function canvasPanel(tab = 'ratio') {
     const m = seg([['color', 'Color'], ['blur', 'Desenfoque'], ['image', 'Foto']], S.project.bg.mode, (v) => { touch(); setBg({ mode: v }); paintBg(); if (v === 'image' && !S.project.bg.mid) photo(); });
     paint = () => {
       body.replaceChildren(); if (tab === 'bg') { body.append(m, under); return paintBg(); }
-      body.append(strip(L, S.project.ratio, (v) => { touch(); S.project.ratio = v; changed(); },
+      body.append(strip(L, S.project.ratio, (v) => { touch(); S.project.ratio = v; S.project.set = 1; changed(); }, // set: lo has elegido tú; ya no lo cambia el primer archivo
         { render: ([v]) => { const [a, c] = RATIOS[v], s = 30 / Math.max(a, c); return h('div', { style: { height: '32px', display: 'flex', alignItems: 'center' } }, h('div', { style: { width: a * s + 'px', height: c * s + 'px', border: '2px solid currentColor', borderRadius: '5px' } })); } }));
     };
     paint();

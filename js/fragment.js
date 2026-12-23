@@ -1,7 +1,8 @@
 // Selector de fragmento. La canción se desliza bajo un marco fijo y se puede ir a cualquier parte: deslizando la onda, tocándola,
 // arrastrando el cabezal o con la tira de abajo, que es la canción entera. Los tiradores del marco cambian cuánto suena.
 // La onda se dibuja una sola vez: al deslizarla o al sonar solo se mueven capas, sin volver a pintar nada.
-import { S, bus, h, icon, touch, changed, select, toast, projDur, mkAudio, mkSong, ac, unlockAudio, afterPaint, clamp, lerp } from './core.js';
+import { S, bus, h, icon, touch, changed, select, toast, projDur, mkAudio, mkSong, afterPaint, clamp, lerp } from './core.js';
+import { start as sing, stop, timeOf, songTape, unlockAudio, canPlay } from './sound.js';
 import { openSheet, closeSheet, seg, toggle, btn } from './kit.js';
 import { getAudioBuffer, computePeaks } from './media.js';
 
@@ -39,7 +40,7 @@ export async function openFragment(m, { startAt = null, editId = null, quick = f
 
   // ---------- medidas ----------
   let w = 0, mw = 0, pps = 1, pad = 0, L = 0, set = 0, cx = -1e9, lv = null, lvAt = 0, dpr = 1, col = '#fff', dim = '#999', glide = 0, goal = 0; // pad: hueco antes de la canción; L: borde izquierdo del marco
-  const STEP = 5, HW = 104, HM = 34, room = () => total - len > 0.05;
+  const STEP = 5, HW = 104, HM = 40, room = () => total - len > 0.05;
   const shape = () => { box.style.left = L + 'px'; box.style.width = len * pps + 'px'; dl.style.width = Math.max(0, L) + 'px'; dr.style.left = L + len * pps + 'px'; };
   function paintWave(force) { // cubre algo más de dos anchos de pantalla: solo se rehace al acercarse a un borde o al cambiar la escala
     const W = Math.ceil(w * 2.2), sl = from * pps, end = cx + W; if (!force && lvAt === pps && !(sl - w * 0.2 < cx && cx > pad + 1) && !(sl + w * 1.2 > end && end < pad + total * pps)) return;
@@ -67,24 +68,24 @@ export async function openFragment(m, { startAt = null, editId = null, quick = f
 
   // ---------- sonido ----------
   // El cabezal lo mueve el propio navegador con una animación, sin que la página trabaje en cada imagen
-  let src = null, pos = from, t0 = 0, at = 0, till = 0, runs = [], shut = false;
-  const now = () => { const c = ac(); return src ? clamp(at + c.currentTime - t0 - (c.outputLatency || 0), at, till) : pos; };
+  const tape = songTape(ab); let src = null, pos = from, till = 0, runs = [], shut = false;
+  const now = () => timeOf(src) ?? pos;
   const face = () => { go.replaceChildren(icon(src ? 'pause' : 'play')); go.setAttribute('aria-label', src ? 'Pausa' : 'Escuchar'); go.toggleAttribute('data-on', !!src); };
-  function halt() { if (!src) return; const s = src; pos = now(); src = null; s.onended = null; try { s.stop(); } catch {} for (const r of runs) r.cancel(); runs = []; head(); face(); }
+  const calm = () => { for (const r of runs) r.cancel(); runs = []; head(); face(); };
+  function halt() { if (!src) return; const s = src; pos = now(); src = null; stop(s); calm(); }
   function run() { // desde donde está sonando hasta el final del trozo
-    for (const r of runs) r.cancel(); const p = now(), wait = Math.max(0, t0 - ac().currentTime + (ac().outputLatency || 0)) * 1000, o = { duration: Math.max(1, (till - p) * 1000), delay: wait, fill: 'both', easing: 'linear' }, X = (v) => [{ transform: `translateX(${v(p) - 1}px)` }, { transform: `translateX(${v(till) - 1}px)` }];
+    for (const r of runs) r.cancel(); const p = (pos = now()), o = { duration: Math.max(1, (till - p) * 1000), fill: 'both', easing: 'linear' }, X = (v) => [{ transform: `translateX(${v(p) - 1}px)` }, { transform: `translateX(${v(till) - 1}px)` }];
     runs = [ph.animate(X((t) => L + (t - from) * pps), o), mph.animate(X((t) => (t / total) * mw), o)];
   }
   function play(t) { // desde cualquier punto; al llegar al final del fragmento, vuelve a empezar
-    if (shut) return; unlockAudio(); halt(); const c = ac(); at = pos = clamp(t, 0, total - 0.02); till = at < from + len - 0.02 ? from + len : total; const s = (src = c.createBufferSource()); s.buffer = ab; s.connect(c.destination);
-    t0 = c.currentTime + 0.01; s.start(t0, at, till - at); s.onended = () => { if (src === s) { src = null; play(from); } }; face(); head();
-    if (c.state === 'running') run(); else c.addEventListener('statechange', () => src === s && run(), { once: true });
+    if (shut) return; unlockAudio(); halt(); pos = clamp(t, 0, total - 0.02); till = pos < from + len - 0.02 ? from + len : total;
+    src = sing(tape, pos, till, { onstart: run, onend: () => { src = null; for (const r of runs) r.cancel(); runs = []; play(from); }, onstop: () => { pos = Math.min(pos, total); src = null; calm(); }, onfail: () => { src = null; calm(); } }); face(); head();
   }
 
   // ---------- moverse por la canción ----------
   const still = () => { sc.style.overflowX = 'hidden'; void sc.offsetWidth; sc.style.overflowX = ''; }; // detiene la inercia del último deslizamiento
   let quiet = 0, down = false, h0 = null, dragged = 0;
-  const steady = (finish) => { if (finish) still(); if (!glide) return; cancelAnimationFrame(glide); glide = 0; if (finish) from = goal; ({ L, pps } = rest()); place(); }; // si se toca a mitad de un movimiento, se queda ahí (o termina de golpe)
+  const steady = (finish) => { if (finish) still(); if (!glide) return; cancelAnimationFrame(glide); glide = 0; from = clamp(finish ? goal : from, 0, total - len); ({ L, pps } = rest()); place(); }; // si se toca a mitad de un movimiento, se queda ahí (o termina de golpe)
   const later = () => { clearTimeout(quiet); quiet = setTimeout(() => { if (down) return later(); play(from); }, 130); }; // al soltar, suena lo elegido
   sc.addEventListener('scroll', () => {
     if (glide || h0 || Math.abs(sc.scrollLeft - set) < 1.5) return; // lo ha movido la propia app
@@ -127,7 +128,7 @@ export async function openFragment(m, { startAt = null, editId = null, quick = f
   openSheet([art ? h('img', { class: 'fr-art', src: art.url, alt: '' }) : '', m.meta?.title || m.name, m.meta?.artist ? h('span', { class: 'mut', style: { fontWeight: 400 } }, '  ' + m.meta.artist) : ''], (b, f) => {
     b.append(wave, times, map, el('fr-ctl', nudge(-0.1), go, nudge(0.1)), presets, (m.meta?.online || m.meta?.artMid) && !edit ? toggle('Añadir sticker con la portada', () => sticker, (v) => (sticker = v), { undo: false }) : '');
     f.append(btn(edit ? 'Guardar' : 'Usar este fragmento', () => {
-      halt(); if (S.project?.id !== pid) return closeSheet(); cancelAnimationFrame(glide); touch();
+      halt(); if (S.project?.id !== pid) return closeSheet(); steady(true); touch();
       const now = edit && S.project.aud.find((a) => a.id === editId);
       if (now) { now.in = from; now.dur = len / sp; }
       else {
@@ -138,6 +139,6 @@ export async function openFragment(m, { startAt = null, editId = null, quick = f
       }
       changed(); if (quick) bus.emit('fit'); closeSheet(); toast(edit ? 'Fragmento actualizado' : 'Canción añadida');
     }, 'main wide'));
-    say(); afterPaint(() => { if (shut) return; measure(); ro.observe(wave); if (ac().state === 'running') play(from); }); // la hoja aparece al momento; la onda, una imagen después
+    say(); afterPaint(() => { if (shut) return; measure(); ro.observe(wave); if (canPlay()) play(from); }); // la hoja aparece al momento; la onda, una imagen después
   }, { over: true, back, onClose: () => { shut = true; document.removeEventListener('visibilitychange', away); halt(); clearTimeout(quiet); cancelAnimationFrame(glide); ro.disconnect(); } });
 }

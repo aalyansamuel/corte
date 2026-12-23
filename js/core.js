@@ -48,25 +48,8 @@ export function h(tag, props, ...kids) {
 const NS = 'http://www.w3.org/2000/svg';
 export function icon(name) { const s = document.createElementNS(NS, 'svg'); s.setAttribute('class', 'i'); const u = document.createElementNS(NS, 'use'); u.setAttribute('href', '#i-' + name); s.append(u); return s; }
 
-// ---------- audio compartido ----------
-let _ac = null, unlocked = false;
-export function ac() { if (!_ac) _ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); return _ac; }
-export function audioMode(type) { try { if (navigator.audioSession) { navigator.audioSession.type = type; return true; } } catch {} return false; }
-export function unlockAudio() {
-  const c = ac();
-  if (c.state !== 'running') c.resume().catch(() => {});
-  if (unlocked) return; unlocked = true;
-  if (audioMode('playback')) return;
-  try { // iPhone en modo silencio (iOS antiguos): un <audio> mudo activa la sesión de reproducción
-    const n = 8000, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf), w = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
-    w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-    v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
-    const a = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }))); a.loop = true; a.volume = 0.01; a.setAttribute('playsinline', ''); a.play().catch(() => {});
-  } catch {}
-}
-
 // ---------- modelo ----------
-export const RATIOS = { '9:16': [9, 16], '4:5': [4, 5], '1:1': [1, 1], '3:4': [3, 4], '16:9': [16, 9], '4:3': [4, 3], '21:9': [21, 9] };
+export const RATIOS = { '9:16': [9, 16], '4:5': [4, 5], '3:4': [3, 4], '1:1': [1, 1], '1.91:1': [1.91, 1], '16:9': [16, 9], '4:3': [4, 3], '21:9': [21, 9] };
 export function canvasSize(ratio, short) {
   const [a, b] = RATIOS[ratio] || [9, 16];
   const even = (x) => Math.max(2, Math.round(x / 2) * 2);

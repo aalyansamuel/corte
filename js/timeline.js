@@ -7,10 +7,11 @@ import { seek, pause, peek } from './player.js';
 
 let wrap, sc, sp, cv, ctx, vw = 0, vh = 0, dpr = 1, lastSet = NaN, raf = 0, hold = false;
 let wheelT = 0, M = 0, CW = 0, ox = 0, pa = 0, pb = -1, liteUntil = 0, fullT = 0; // margen, ancho del dibujo, origen y tramo pintado (px del contenido)
-const MAIN_Y = 30, MAIN_H = 54, HANDLE = 14;
+const HANDLE = 17, OVL = 32, AUD = 36; // alto de cada fila de elementos y de audio, con su separación
+let MAIN_Y = 32, MAIN_H = 60; // dónde va la fila de los clips y su alto; con el teléfono en horizontal, más baja
 // tonos apagados y de la misma intensidad: se distinguen sin competir con tus imágenes
 const COLORS = { text: '#5a67a8', sticker: '#8a6a34', song: '#94546f', media: '#3b7294', audio: '#24594d', wave: '#86cbb7' }, UI = { acc: '#fff', ink: '#111', clip: '#232327', key: '#38383e', mut: '#a3a3ad' };
-let geo = { rows: [], arows: [], rowH: 24, arowH: 28, oy: 0, ay: 0 };
+let geo = null;
 export const TL = { onTapAdd: null, onTapTransition: null };
 
 export function initTimeline() {
@@ -36,7 +37,7 @@ export function initTimeline() {
   bus.on('time', syncScroll); bus.on('fit', () => fitZoom());
 }
 function resize() {
-  dpr = Math.min(3, window.devicePixelRatio || 1); vw = wrap.clientWidth; vh = wrap.clientHeight; M = Math.round(vw * 0.7); CW = vw + 2 * M;
+  dpr = Math.min(3, window.devicePixelRatio || 1); vw = wrap.clientWidth; vh = wrap.clientHeight; M = Math.round(vw * 0.7); CW = vw + 2 * M; [MAIN_Y, MAIN_H] = vh < 145 ? [25, 38] : [32, 60];
   cv.width = Math.round(CW * dpr); cv.height = Math.round(vh * dpr); cv.style.width = CW + 'px'; cv.style.height = vh + 'px'; updateSpacer(); sl = sc.scrollLeft; syncScroll(); draw();
 }
 let spW = 0;
@@ -73,15 +74,15 @@ function rowsFor(list, st, du) {
 function layout() {
   const p = S.project;
   const o = rowsFor(p.ovl, (x) => x.start, ovDur), a = rowsFor(p.aud, (x) => x.start, (x) => x.dur);
-  const top = MAIN_Y + MAIN_H + 10, avail = vh - top - 8, want = o.n * 26 + a.n * 30;
+  const gap = MAIN_H < 60 ? 5 : 10, top = MAIN_Y + MAIN_H + gap, avail = vh - top - gap * 0.6, want = o.n * OVL + a.n * AUD;
   const k = want > avail ? Math.max(0.55, avail / want) : 1;
-  geo = { o, a, rowH: 24 * k, arowH: 28 * k, oy: top, ay: top + o.n * 26 * k };
+  geo = { o, a, oh: OVL * k, ah: AUD * k, oy: top, ay: top + o.n * OVL * k };
 }
 function rects() {
   const p = S.project, out = [], L = layoutMain();
   L.forEach((e, i) => { const nx = L[i + 1]; out.push({ k: 'main', id: e.c.id, item: e.c, t0: e.start, t1: nx ? nx.start : e.end, y: MAIN_Y, h: MAIN_H, e }); });
-  for (const it of p.ovl) out.push({ k: 'ovl', id: it.id, item: it, t0: it.start, t1: it.start + ovDur(it), y: geo.oy + geo.o.pos.get(it.id) * geo.rowH * 26 / 24, h: geo.rowH - 3 });
-  for (const it of p.aud) out.push({ k: 'aud', id: it.id, item: it, t0: it.start, t1: it.start + it.dur, y: geo.ay + geo.a.pos.get(it.id) * geo.arowH * 30 / 28, h: geo.arowH - 3 });
+  for (const it of p.ovl) out.push({ k: 'ovl', id: it.id, item: it, t0: it.start, t1: it.start + ovDur(it), y: geo.oy + geo.o.pos.get(it.id) * geo.oh, h: geo.oh - 4 });
+  for (const it of p.aud) out.push({ k: 'aud', id: it.id, item: it, t0: it.start, t1: it.start + it.dur, y: geo.ay + geo.a.pos.get(it.id) * geo.ah, h: geo.ah - 4 });
   return out;
 }
 
@@ -101,12 +102,12 @@ function paint() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, CW, vh);
   if (G && G.mode === 'order') return paintOrder();
   // regla
-  const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120], step = steps.find((s) => s * S.pps >= 64) || 300, T = projDur();
-  ctx.fillStyle = UI.mut; ctx.font = '11px -apple-system,sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+  const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120], step = steps.find((s) => s * S.pps >= 70) || 300, T = projDur();
+  ctx.fillStyle = UI.mut; ctx.font = '12px -apple-system,sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
   const at = (x) => (x + ox - gx - vw / 2) / S.pps, t0 = Math.max(0, Math.floor(at(ca) / step) * step), t1 = Math.min(at(cb), T + step);
   for (let t = t0; t <= t1; t += step) {
     const x = X(t); ctx.fillText(step < 1 && t % 1 ? '' : fmt(t), x, 10);
-    ctx.fillRect(x - 0.5, 17, 1, 4); const hx = X(t + step / 2); ctx.fillRect(hx - 0.5, 19, 1, 2);
+    ctx.fillRect(x - 0.5, 18, 1, 5); const hx = X(t + step / 2); ctx.fillRect(hx - 0.5, 20, 1, 3);
   }
   const R = rects(), sel = S.sel;
   for (const r of R) {
@@ -121,27 +122,28 @@ function paint() {
   L.forEach((e, i) => {
     if (!joint(L, i) || (sel && (sel.id === e.c.id || sel.id === L[i + 1].c.id))) return; const x = X(L[i + 1].start) - 1, y = MAIN_Y + MAIN_H / 2;
     if (x < ca - 20 || x > cb + 20) return;
-    const set = e.c.tr.type !== 'none'; ctx.fillStyle = set ? UI.acc : '#fff'; rr(x - 9, y - 9, 18, 18, 5); ctx.fill();
-    ctx.fillStyle = set ? UI.ink : '#111'; ctx.beginPath(); ctx.moveTo(x - 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x - 5, y + 4.5); ctx.closePath(); ctx.moveTo(x + 5, y - 4.5); ctx.lineTo(x, y); ctx.lineTo(x + 5, y + 4.5); ctx.closePath(); ctx.fill();
+    const set = e.c.tr.type !== 'none'; ctx.fillStyle = set ? UI.acc : '#fff'; rr(x - 13, y - 13, 26, 26, 8); ctx.fill();
+    ctx.fillStyle = set ? UI.ink : '#111'; ctx.beginPath(); for (const d of [-7, 7]) { ctx.moveTo(x + d, y - 6); ctx.lineTo(x, y); ctx.lineTo(x + d, y + 6); ctx.closePath(); } ctx.fill();
   });
-  const ax = X(mainEnd()) + 14;
-  ctx.fillStyle = UI.key; rr(ax, MAIN_Y + MAIN_H / 2 - 18, 36, 36, 11); ctx.fill();
-  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(ax + 18, MAIN_Y + MAIN_H / 2 - 7); ctx.lineTo(ax + 18, MAIN_Y + MAIN_H / 2 + 7); ctx.moveTo(ax + 11, MAIN_Y + MAIN_H / 2); ctx.lineTo(ax + 25, MAIN_Y + MAIN_H / 2); ctx.stroke();
+  const ax = X(mainEnd()) + 14 + ADD / 2, ay = MAIN_Y + MAIN_H / 2;
+  ctx.fillStyle = UI.key; rr(ax - ADD / 2, ay - Math.min(ADD, MAIN_H) / 2, ADD, Math.min(ADD, MAIN_H), 14); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(ax, ay - 9); ctx.lineTo(ax, ay + 9); ctx.moveTo(ax - 9, ay); ctx.lineTo(ax + 9, ay); ctx.stroke();
   // selección
   const s = sel && R.find((r) => r.id === sel.id);
   if (s) {
     const x0 = X(s.t0), x1 = X(s.t1);
     ctx.strokeStyle = UI.acc; ctx.lineWidth = 2; ctx.strokeRect(x0, s.y, x1 - x0, s.h);
     for (const side of [0, 1]) { // los tiradores: por aquí se corta
-      const hx = side ? x1 - 1 : x0 - HANDLE + 1; ctx.fillStyle = UI.acc; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(hx, s.y - 1, HANDLE, s.h + 2, side ? [0, 6, 6, 0] : [6, 0, 0, 6]); else ctx.rect(hx, s.y - 1, HANDLE, s.h + 2); ctx.fill();
-      const gh = Math.min(16, s.h * 0.45); ctx.fillStyle = UI.ink; rr(hx + HANDLE / 2 - 1, s.y + (s.h - gh) / 2, 2, gh, 1); ctx.fill();
+      const hx = side ? x1 - 1 : x0 - HANDLE + 1; ctx.fillStyle = UI.acc; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(hx, s.y - 1, HANDLE, s.h + 2, side ? [0, 7, 7, 0] : [7, 0, 0, 7]); else ctx.rect(hx, s.y - 1, HANDLE, s.h + 2); ctx.fill();
+      const gh = Math.min(20, s.h * 0.45); ctx.fillStyle = UI.ink; rr(hx + HANDLE / 2 - 1.25, s.y + (s.h - gh) / 2, 2.5, gh, 1.25); ctx.fill();
     }
     if (s.k === 'main') { ctx.fillStyle = 'rgba(0,0,0,.65)'; const lab = (Math.round((s.t1 - s.t0) * 10) / 10).toFixed(1).replace('.', ',') + ' s';
-    ctx.font = '600 10px -apple-system,sans-serif'; const lw = ctx.measureText(lab).width + 10; rr(x0 + 4, s.y + 3, lw, 15, 4); ctx.fill();
-    ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.fillText(lab, x0 + 9, s.y + 11); }
+      ctx.font = '600 12px -apple-system,sans-serif'; const lw = ctx.measureText(lab).width + 12; rr(x0 + 4, s.y + 4, lw, 18, 5); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.fillText(lab, x0 + 10, s.y + 13.5); }
   }
 }
-const joint = (L, i) => i < L.length - 1 && Math.min(L[i].d, L[i + 1].d) * S.pps > 44; // ¿cabe el botón de transición?
+const ADD = 46; // botón «+» del final
+const joint = (L, i) => i < L.length - 1 && Math.min(L[i].d, L[i + 1].d) * S.pps > 56; // ¿cabe el botón de transición?
 const MUTE = new Path2D('M4 9h4l5-4v14l-5-4H4zM17 9l5 6M22 9l-5 6');
 function drawMain(r, x0, w) {
   const c = r.item, rec = S.media.get(c.mid), y = r.y, hh = r.h;
@@ -160,19 +162,19 @@ function drawMain(r, x0, w) {
   }
   const mute = c.mute && c.kind === 'video', txt = c.speed !== 1 && c.kind === 'video' ? String(c.speed).replace('.', ',') + 'x' : '';
   if (txt || mute) {
-    ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; const tw2 = (txt ? ctx.measureText(txt).width : 0) + (mute ? 15 : 0) + 8, tx = x0 + w - tw2 - 4;
-    ctx.fillStyle = 'rgba(0,0,0,.6)'; rr(tx, y + hh - 19, tw2, 16, 5); ctx.fill(); ctx.fillStyle = '#fff'; if (txt) ctx.fillText(txt, tx + 4, y + hh - 10.5);
-    if (mute) { ctx.translate(tx + tw2 - 18, y + hh - 18); ctx.scale(0.58, 0.58); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(MUTE); }
+    ctx.font = '600 12px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; const tw2 = (txt ? ctx.measureText(txt).width : 0) + (mute ? 17 : 0) + 10, tx = x0 + w - tw2 - 4;
+    ctx.fillStyle = 'rgba(0,0,0,.6)'; rr(tx, y + hh - 22, tw2, 18, 5); ctx.fill(); ctx.fillStyle = '#fff'; if (txt) ctx.fillText(txt, tx + 5, y + hh - 12.5);
+    if (mute) { ctx.translate(tx + tw2 - 20.5, y + hh - 21); ctx.scale(0.66, 0.66); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(MUTE); }
   }
   ctx.restore();
 }
 function ovlLabel(o) { return o.type === 'text' ? 'T  ' + o.text.replace(/\n/g, ' ') : o.type === 'sticker' ? o.emoji : o.type === 'song' ? '♪  ' + o.title : (S.media.get(o.mid)?.name || 'Superposición'); }
 // el nombre se repite a lo largo de las barras largas para que siempre se vea alguno
-function tag(txt, x0, w, y, col = '#fff', back = null) { const tw = ctx.measureText(txt).width, st = Math.max(vw * 0.8, tw + 60); for (let x = x0 + 7; x < x0 + w && x < cb; x += st) if (x > ca - st) { if (back) { ctx.fillStyle = back; ctx.fillRect(x - 3, y - 2, tw + 6, 15); } ctx.fillStyle = col; ctx.fillText(txt, x, y); } }
+function tag(txt, x0, w, y, col = '#fff', back = null) { const tw = ctx.measureText(txt).width, st = Math.max(vw * 0.8, tw + 60); for (let x = x0 + 7; x < x0 + w && x < cb; x += st) if (x > ca - st) { if (back) { ctx.fillStyle = back; ctx.fillRect(x - 4, y - 2.5, tw + 8, 17); } ctx.fillStyle = col; ctx.fillText(txt, x, y); } }
 function drawBar(r, x0, w, col, label) {
   ctx.save(); rr(x0, r.y, w, r.h, 6); ctx.fillStyle = col; ctx.fill(); ctx.clip();
   if (r.item.type === 'media') { const rec = S.media.get(r.item.mid), im = rec?.thumbImgs?.[0]?.img; if (im && im.naturalWidth) { const s = r.h / im.naturalHeight; ctx.globalAlpha = 0.85; ctx.drawImage(im, x0, r.y, im.naturalWidth * s, r.h); ctx.globalAlpha = 1; } }
-  ctx.fillStyle = '#fff'; ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff'; ctx.font = '600 13px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
   tag(label, x0, w, r.y + r.h / 2 + 0.5); ctx.restore();
 }
 function drawAudio(r, x0, w) {
@@ -188,13 +190,13 @@ function drawAudio(r, x0, w) {
     }
     ctx.fill();
   }
-  ctx.font = '600 11px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  tag(a.name || 'Audio', x0, w, r.y + 3, '#fff', 'rgba(20,52,45,.86)'); ctx.restore();
+  ctx.font = '600 12px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  tag(a.name || 'Audio', x0, w, r.y + 4, '#fff', 'rgba(20,52,45,.86)'); ctx.restore();
 }
 
 // ---------- cambiar el orden ----------
 // Al mantener pulsado un clip, todos se encogen a la misma medida y se recoloca arrastrando
-const CELL = 60;
+const CELL = 66;
 function startOrder(r, x) {
   const L = S.project.main, i = L.findIndex((c) => c.id === r.id), base = x - (i + 0.5) * CELL, L0 = layoutMain();
   G = { mode: 'order', id: r.id, i, to: i, x, base, lo: Math.min(base, vw - L.length * CELL - 30), hi: Math.max(base, 30), pos: new Map(L0.map((e) => [e.c.id, V((e.start + e.end) / 2) - CELL / 2])) };
@@ -209,8 +211,8 @@ function paintOrder() {
     ctx.save(); rr(bx, y, s, s, 10); ctx.fillStyle = UI.clip; ctx.fill(); ctx.clip();
     if (im?.naturalWidth) { const k = Math.max(s / im.naturalWidth, s / im.naturalHeight), w = im.naturalWidth * k, h = im.naturalHeight * k; ctx.drawImage(im, bx + (s - w) / 2, y + (s - h) / 2, w, h); } ctx.restore(); return [bx, y, s];
   };
-  for (const c of L) if (c.id !== g.id) { const x = g.base + (i >= g.to ? i + 1 : i) * CELL, q = lerp(g.pos.get(c.id) ?? x, x, 0.28); g.pos.set(c.id, q); cell(c, q, 50); i++; }
-  const me = L.find((c) => c.id === g.id); if (me) { const [x, y, s] = cell(me, g.x - CELL / 2, 60); ctx.strokeStyle = UI.acc; ctx.lineWidth = 2; rr(x, y, s, s, 10); ctx.stroke(); }
+  for (const c of L) if (c.id !== g.id) { const x = g.base + (i >= g.to ? i + 1 : i) * CELL, q = lerp(g.pos.get(c.id) ?? x, x, 0.28); g.pos.set(c.id, q); cell(c, q, 56); i++; }
+  const me = L.find((c) => c.id === g.id); if (me) { const [x, y, s] = cell(me, g.x - CELL / 2, 66); ctx.strokeStyle = UI.acc; ctx.lineWidth = 2; rr(x, y, s, s, 10); ctx.stroke(); }
   if (!raf) raf = requestAnimationFrame(paint);
 }
 function endOrder() {
@@ -223,13 +225,14 @@ function hit(x, y) {
   const R = rects(), sel = S.sel && R.find((r) => r.id === S.sel.id);
   if (sel && y >= sel.y - 6 && y <= sel.y + sel.h + 6) {
     const x0 = V(sel.t0), x1 = V(sel.t1);
-    if (x >= x0 - HANDLE - 6 && x <= x0 + 6) return { type: 'handle', r: sel, side: 'L' };
-    if (x >= x1 - 6 && x <= x1 + HANDLE + 6) return { type: 'handle', r: sel, side: 'R' };
+    const inn = Math.min(8, (x1 - x0) / 4); // en trozos muy cortos, el centro sigue sirviendo para moverlos
+    if (x >= x0 - HANDLE - 9 && x <= x0 + inn) return { type: 'handle', r: sel, side: 'L' };
+    if (x >= x1 - inn && x <= x1 + HANDLE + 9) return { type: 'handle', r: sel, side: 'R' };
   }
   const L = layoutMain();
-  for (let i = 0; i < L.length - 1; i++) { const tx = V(L[i + 1].start); if (joint(L, i) && Math.abs(x - tx) < 13 && Math.abs(y - (MAIN_Y + MAIN_H / 2)) < 14) return { type: 'tr', i }; }
-  const ax = V(mainEnd()) + 14; if (x >= ax - 4 && x <= ax + 40 && y >= MAIN_Y - 4 && y <= MAIN_Y + MAIN_H + 4) return { type: 'add' };
-  for (const r of R) if (y >= r.y && y <= r.y + r.h && x >= V(r.t0) && x <= V(r.t1)) return { type: 'item', r };
+  for (let i = 0; i < L.length - 1; i++) { const tx = V(L[i + 1].start); if (joint(L, i) && Math.abs(x - tx) < 19 && Math.abs(y - (MAIN_Y + MAIN_H / 2)) < 21) return { type: 'tr', i }; }
+  const ax = V(mainEnd()) + 14; if (x >= ax - 4 && x <= ax + ADD + 6 && y >= MAIN_Y - 4 && y <= MAIN_Y + MAIN_H + 4) return { type: 'add' };
+  for (const r of R) if (y >= r.y - 1 && y <= r.y + r.h + 2 && x >= V(r.t0) && x <= V(r.t1)) return { type: 'item', r };
   return null;
 }
 let G = null; // gesto activo

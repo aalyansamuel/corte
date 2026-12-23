@@ -7,7 +7,7 @@ let onCloseFn = null;
 // Los paneles de edición se cierran con ✓; el resto (música, exportar, consejos), con ✕. back: vuelve a la hoja anterior.
 // title: un texto o, si el panel tiene pestañas, las propias pestañas, que ocupan su sitio
 export function openSheet(title, build, { full = false, over = false, back = null, onClose = null } = {}) {
-  closeSheet(true);
+  closeSheet(true); $('#toast').classList.remove('on'); // un aviso anterior no tapa el panel que se acaba de abrir
   const x = $('#shX'), k = $('#shK'), quit = full || over, head = [].concat(title); $('#shT').replaceChildren(...head); $('.sh-h').classList.toggle('wide', head[0] instanceof Element && head[0].tagName !== 'IMG'); x.replaceChildren(icon(quit ? 'close' : 'check')); x.setAttribute('aria-label', quit ? 'Cerrar' : 'Listo'); k.style.display = back ? '' : 'none'; k.onclick = back;
   const b = $('#shB'), f = $('#shF'); b.replaceChildren(); f.replaceChildren(); b.scrollTop = 0;
   const sh = $('#sheet'); sh.classList.toggle('full', full); sh.style.transform = '';

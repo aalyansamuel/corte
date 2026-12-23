@@ -1,5 +1,6 @@
 // Barra de herramientas contextual, acciones de edición, gestos sobre la vista previa y cabecera.
-import { S, bus, $, h, icon, touch, changed, select, findSel, layoutMain, activeMain, projDur, mainEnd, ovDur, clamp, toast, promptDlg, mkClip, mkOverlayMedia, mkAudio, uid, undo, redo, fmt, nearestRatio, busy, unlockAudio } from './core.js';
+import { S, bus, $, h, icon, touch, changed, select, findSel, layoutMain, activeMain, projDur, mainEnd, ovDur, clamp, toast, promptDlg, mkClip, mkOverlayMedia, mkAudio, uid, undo, redo, fmt, nearestRatio, busy } from './core.js';
+import { unlockAudio } from './sound.js';
 import { closeSheet, sheetOpen, pickFiles } from './kit.js';
 import * as P from './panels.js';
 import { boxOf, inBox } from './render.js';
@@ -49,7 +50,7 @@ function rootTools() {
   return [T('plus', 'Añadir', addMain), T('music', 'Música', () => openMusic()), T('text', 'Texto', P.addText), T('filter', 'Filtros', () => withMain(P.filterPanel)),
     T('layer', 'Superponer', addOverlay), T('sticker', 'Stickers', P.stickerPanel), T('canvas', 'Lienzo', () => P.canvasPanel()), T('mic', 'Voz', P.voicePanel)];
 }
-const cutTool = (it) => T('cut', it.orig ? 'Recuperar fondo' : 'Quitar fondo', () => removeBg(findSel().item));
+const cutTool = (it) => T('cut', it.orig ? 'Con fondo' : 'Quitar fondo', () => removeBg(findSel().item));
 function mainTools(c) {
   const v = c.kind === 'video';
   return [T('split', 'Dividir', split), ...(v ? [T('speed', 'Velocidad', P.speedPanel), T('vol', 'Volumen', P.volumePanel)] : [T('clock', 'Duración', P.durationPanel), cutTool(c)]),
@@ -64,7 +65,7 @@ function ovlTools(o) {
 }
 function audTools() {
   return [T('music', 'Fragmento', () => { unlockAudio(); const m = S.media.get(findSel().item.mid); if (m) openFragment(m, { editId: findSel().item.id }); }), T('vol', 'Volumen', P.volumePanel), T('speed', 'Velocidad', P.speedPanel),
-    T('scissors', 'Ajustar al vídeo', P.fitAudioToVideo), T('split', 'Dividir', split), T('dup', 'Duplicar', duplicate)];
+    T('scissors', 'Ajustar', P.fitAudioToVideo), T('split', 'Dividir', split), T('dup', 'Duplicar', duplicate)];
 }
 let lastSelId = undefined, toolSig = '';
 export function renderTools() {
@@ -94,13 +95,13 @@ async function bring(files) {
 }
 function infoLine(r) { return r.kind === 'video' ? `${r.w}×${r.h}${r.fps ? ' · ' + Math.round(r.fps) + ' fps' : ''}${r.bitrate ? ' · ' + Math.round(r.bitrate / 1e6) + ' Mbps' : ''}${r.hdr ? ' · HDR' : ''}` : `${r.w}×${r.h}`; }
 const FPS = [24, 25, 30, 50, 60];
-export async function addMain(given) {
-  if (!S.project) return; pause(); loadMB();
-  const files = Array.isArray(given) ? given : await pickFiles(); if (!files.length || !S.project) return;
+export async function addMain(given) { // los archivos, la promesa de los que se están eligiendo o nada: entonces se pide elegirlos
+  if (!S.project) return; const id = S.project.id, wait = Array.isArray(given) || given instanceof Promise ? given : pickFiles(); pause(); loadMB();
+  const files = await wait; if (!files.length || S.project?.id !== id) return;
   const recs = await bring(files), vis = recs.filter((r) => r.kind !== 'audio'); if (!recs.length) return;
   touch(); const p = S.project, wasEmpty = !p.main.length;
   if (wasEmpty && vis[0]) { // el proyecto toma el formato y los fotogramas por segundo del primer archivo
-    p.ratio = nearestRatio(vis[0].w, vis[0].h); const f = vis.find((r) => r.fps)?.fps; if (f) p.exp.fps = FPS.reduce((b, x) => (Math.abs(x - f) < Math.abs(b - f) ? x : b));
+    if (!p.set) p.ratio = nearestRatio(vis[0].w, vis[0].h); const f = vis.find((r) => r.fps)?.fps; if (f) p.exp.fps = FPS.reduce((b, x) => (Math.abs(x - f) < Math.abs(b - f) ? x : b));
   }
   let idx = p.main.length; const am = activeMain(S.t); if (am && !wasEmpty) idx = p.main.indexOf(am.a.c) + 1;
   p.main.splice(idx, 0, ...vis.map((r) => mkClip(r)));

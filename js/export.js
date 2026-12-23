@@ -1,10 +1,11 @@
 // Exportación en máxima calidad: renderizado fotograma a fotograma + WebCodecs (H.264/HEVC + AAC) en MP4.
-import { S, h, icon, $, toast, fmt, fmtBytes, canvasSize, projDur, clamp, changed, ac, IN_CLAUDE } from './core.js';
+import { S, h, icon, $, toast, fmt, fmtBytes, canvasSize, projDur, clamp, changed, IN_CLAUDE } from './core.js';
 import { openSheet, closeSheet, seg, slider, note, label, toggle, btn, btns } from './kit.js';
 import { MB, loadMB, getAudioBuffer, warmImage, imageNow, dropImage, holdImages, seekEl } from './media.js';
 import { drawFrame, visualsAt, frameState, loadFonts, effAdj, shownSize } from './render.js';
 import { isNeutral } from './gl.js';
-import { audioItems, mayClip, schedule, makeMaster, previewSource, syncVideos, viewT, pause } from './player.js';
+import { ac, audioItems, mayClip, schedule, makeMaster, render, RATE } from './sound.js';
+import { previewSource, syncVideos, viewT, pause } from './player.js';
 
 const RES = [[720, '720p'], [1080, '1080p'], [1440, '2K'], [2160, '4K']];
 export function videoBitrate(w, hh, fps, q, codec, mbps) {
@@ -50,7 +51,7 @@ export function openExport() {
     const dBox = h('div', { style: { display: 'none' } }, btns(tg), note('No has cambiado la imagen: se copia tal cual, sin perder nada de calidad y en segundos.'));
     const codecSeg = seg([['avc', 'H.264, compatible'], ['hevc', 'HEVC, pesa menos']], e.codec, set('codec')), more = h('div'), open = btn('Más opciones', () => { more.style.display = ''; open.remove(); }, 'sm', icon('dn'));
     b.append(dBox, rest);
-    rest.append(label('Resolución'), seg(RES, e.res, set('res')), note('1080p para Instagram y TikTok; 4K para guardarlo en tu galería.'),
+    rest.append(label('Resolución'), seg(RES, e.res, set('res')), note('1080p para Instagram y TikTok; 4K para tu galería.'),
       label('Fotogramas por segundo'), seg([24, 25, 30, 50, 60].map((v) => [v, String(v)]), e.fps, set('fps')), open, more);
     more.append(label('Calidad'), seg([['high', 'Alta'], ['max', 'Máxima'], ['custom', 'A medida']], e.q, set('q')), custom, label('Formato del archivo'), codecSeg,
       btns(toggle('Modo compatible', () => e.mode === 'compat', (v) => { e.mode = v ? 'compat' : 'auto'; changed(); }, { undo: false })), note('Úsalo solo si un vídeo sale con colores raros o la exportación falla: es más lento.'));
@@ -146,25 +147,10 @@ class ExportSource {
   dispose() { for (const id of [...this.sinks.keys()]) this.drop(id); for (const c of [...S.project?.main || [], ...S.project?.ovl || []]) { const s = this.sizes.get(c.id); if (s && s !== 1600 && s !== 600) dropImage(c.mid, s); } const b = this.sizes.get('back'); if (b && b !== 1600 && b !== 600) dropImage(S.project?.bg.mid, b); holdImages(false); }
 }
 
-export async function mixAudio(T, sr = 48000) {
+async function mixAudio(T) {
   const items = audioItems(); if (!items.length) return null;
   const bufs = new Map(); await Promise.all([...new Set(items.map((x) => x.mid))].map(async (m) => bufs.set(m, await getAudioBuffer(m))));
-  if (![...bufs.values()].some(Boolean)) return null;
-  const Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-  const off = new Off(2, Math.max(1, Math.ceil(T * sr)), sr);
-  schedule(off, off.destination, items, 0, T, 0, (mid) => bufs.get(mid));
-  return limit(await off.startRendering());
-}
-// Si la suma de sonidos se pasa del máximo, baja solo esos picos (con 5 ms de antelación y suavemente). Si no, no toca nada
-function limit(buf, top = 0.985) {
-  const ch = Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c)), n = buf.length, B = 48, m = Math.ceil(n / B), g = new Float32Array(m + 1).fill(1); let over = false;
-  for (let b = 0; b < m; b++) { let pk = 0; for (const d of ch) for (let i = b * B, z = Math.min(n, i + B); i < z; i++) { const v = Math.abs(d[i]); if (v > pk) pk = v; } if (pk > top) { g[b] = top / pk; over = true; } }
-  if (!over) return buf;
-  const w = new Float32Array(m + 1).fill(1); for (let b = 0; b <= m; b++) { let v = 1; for (let k = Math.max(0, b - 1); k <= Math.min(m, b + 5); k++) if (g[k] < v) v = g[k]; w[b] = v; }
-  for (let b = 1; b <= m; b++) w[b] = Math.min(w[b], w[b - 1] + (1 - w[b - 1]) * 0.012 + 1e-5); // recupera en unos 100 ms
-  for (let b = m - 1; b >= 0; b--) w[b] = Math.min(w[b], w[b + 1] + 0.12); // y baja sin saltos
-  for (const d of ch) for (let i = 0; i < n; i++) { const b = (i / B) | 0, f = (i % B) / B; d[i] = clamp(d[i] * (w[b] + (w[b + 1] - w[b]) * f), -1, 1); }
-  return buf;
+  return [...bufs.values()].some(Boolean) ? render(items, (mid) => bufs.get(mid), 0, T, T) : null;
 }
 const TMP = 'corte-export.mp4';
 export const dropTemp = async () => { try { await (await navigator.storage.getDirectory()).removeEntry(TMP); } catch {} }; // la exportación anterior no se queda ocupando sitio
@@ -254,7 +240,7 @@ export async function runExport(cfg) {
 }
 
 async function audioCodec(audio) {
-  if (audio) for (const [c, br] of [['aac', 320e3], ['aac', 256e3], ['aac', 192e3], ['opus', 192e3]]) if (await MB.canEncodeAudio(c, { numberOfChannels: 2, sampleRate: 48000, bitrate: br }).catch(() => false)) return { acodec: c, abr: br };
+  if (audio) for (const [c, br] of [['aac', 320e3], ['aac', 256e3], ['aac', 192e3], ['opus', 192e3]]) if (await MB.canEncodeAudio(c, { numberOfChannels: 2, sampleRate: RATE, bitrate: br }).catch(() => false)) return { acodec: c, abr: br };
   if (audio) toast('Este navegador no puede codificar audio: se exportará sin sonido');
   return { acodec: null, abr: 0 };
 }

@@ -1,5 +1,6 @@
 // Importación y análisis de medios: metadatos, miniaturas, audio decodificado y forma de onda.
-import { S, uid, db, bus, ac, idle } from './core.js';
+import { S, uid, db, bus, idle } from './core.js';
+import { decode } from './sound.js';
 
 // Mediabunny (lectura y escritura de MP4 con WebCodecs). Se carga aparte para que la app arranque aunque falle.
 const MB_URL = '../vendor/mediabunny.min.mjs';
@@ -232,8 +233,7 @@ async function decodeAudio(rec) {
     if (rec.blob.size > 450e6) return null;
   }
   try {
-    const buf = await rec.blob.arrayBuffer();
-    return await new Promise((res, rej) => { const p = ac().decodeAudioData(buf, res, rej); if (p && p.then) p.then(res, rej); });
+    return await decode(await rec.blob.arrayBuffer());
   } catch (e) { console.warn('decodeAudioData falló', e); if (rec.kind === 'video') rec.hasAudio = false; return null; }
 }
 export function computePeaks(rec) {
