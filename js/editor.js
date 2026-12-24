@@ -24,6 +24,7 @@ function usedMids(p) {
 }
 // los proyectos de «Foto + canción» anteriores llevaban un acercamiento que nadie había pedido: se quita una vez
 function cleanOld(p) {
+  delete p.song; // hasta la versión 7, la canción entera se apuntaba para ponerla en otra app
   if (p.clean) return; p.clean = 1;
   if ('quick' in p && p.main.length && p.main.every((c, i) => c.kind !== 'image' || c.kb === (i % 2 ? 2 : 1))) for (const c of p.main) c.kb = 0;
   delete p.quick;

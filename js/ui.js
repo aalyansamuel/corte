@@ -7,9 +7,8 @@ import { boxOf, inBox, frameState } from './render.js';
 import { PV, viewT, pause, toggle, seek, requestDraw, previewSource } from './player.js';
 import { TL, fitZoom, zoomBy } from './timeline.js';
 import { importFiles, grabFrame, warmScan } from './media.js';
-import { openMusic } from './music.js';
-import { openFragment } from './fragment.js';
-import { openWhole, editSample, sampleOf } from './whole.js';
+import { openMusic, openSample } from './music.js';
+import { openFragment, sampleOf } from './fragment.js';
 import { openExport } from './export.js';
 
 export const UI = { onBack: null };
@@ -22,7 +21,7 @@ export function initUI() {
   $('#eExport').onclick = () => S.project && openExport(); $('#eAdd').onclick = () => addMain();
   $('#eBack').onclick = () => UI.onBack && UI.onBack();
   $('#eName').onclick = async () => { if (!S.project) return; const n = await promptDlg('Nombre del proyecto', S.project.name); if (n && S.project) { touch(); S.project.name = n; changed(); } };
-  TL.onTapAdd = addMain; TL.onTapTransition = (i) => P.transitionPanel(i); TL.onTapSong = () => { pause(); openWhole(S.project.song, { kept: true }); };
+  TL.onTapAdd = addMain; TL.onTapTransition = (i) => P.transitionPanel(i);
   bus.on('select', () => { if (sheetOpen()) closeSheet(); renderTools(); if (S.project && frameState(viewT()).dyn) requestDraw(); else updateSelBox(); }); // lo elegido se ve quieto: solo si está en plena animación cambia la imagen
   bus.on('change', () => { renderTools(); updateHeader(); updateTime(); });
   bus.on('time', updateTime);
@@ -62,16 +61,17 @@ function ovlTools(o) {
   if (o.type !== 'media') return [anim, T('crop', 'Posición', P.transformPanel), T('dup', 'Duplicar', duplicate)];
   return [T('split', 'Dividir', split), ...(v ? [T('speed', 'Velocidad', P.speedPanel), T('vol', 'Volumen', P.volumePanel)] : [cutTool(o)]), T('filter', 'Filtros', () => P.filterPanel()), anim, T('crop', 'Encuadre', P.transformPanel), T('dup', 'Duplicar', duplicate)];
 }
+const isSong = (a) => { const m = S.media.get(a.mid); return !!(m?.meta?.online || m?.src === 'mine'); };
 function audTools() {
-  return [T('music', 'Fragmento', () => { unlockAudio(); const { mid, id } = findSel().item, m = S.media.get(mid); if (m) sampleOf(m) ? editSample(m, id) : openFragment(m, { editId: id }); }), T('vol', 'Volumen', P.volumePanel), T('speed', 'Velocidad', P.speedPanel),
+  return [T('music', 'Fragmento', () => { unlockAudio(); const { mid, id } = findSel().item, m = S.media.get(mid); if (m) (sampleOf(m) ? openSample : openFragment)(m, { editId: id }); }), ...(isSong(findSel().item) ? [T('swap', 'Cambiar', () => openMusic({ editId: findSel().item.id }))] : []), T('vol', 'Volumen', P.volumePanel), T('speed', 'Velocidad', P.speedPanel),
     T('scissors', 'Ajustar', P.fitAudioToVideo), T('split', 'Dividir', split), T('dup', 'Duplicar', duplicate)];
 }
 let lastSelId = undefined, toolSig = ''; const bars = new Map(); // los botones de cada tipo de elemento se hacen una vez
 export function renderTools() {
   const bar = $('#tools'); if (!S.project) return;
-  const f = findSel(), sig = !f ? 'root' : [f.item.id, f.k, f.item.orig].join(); if (sig === toolSig) return; toolSig = sig; // la barra solo se rehace si cambian sus botones
+  const f = findSel(), sig = !f ? 'root' : [f.item.id, f.k, f.item.orig, f.k === 'aud' && f.item.mid].join(); if (sig === toolSig) return; toolSig = sig; // la barra solo se rehace si cambian sus botones
   const sl = bar.scrollLeft, same = lastSelId === (S.sel && S.sel.id); lastSelId = S.sel && S.sel.id;
-  const kind = !f ? '' : [f.k, f.item.kind, f.item.type, !!f.item.orig].join(); let all = bars.get(kind); if (!all) bars.set(kind, (all = toolsFor(f))); bar.replaceChildren(...all); bar.scrollLeft = same ? sl : 0;
+  const kind = !f ? '' : [f.k, f.item.kind, f.item.type, !!f.item.orig, f.k === 'aud' && isSong(f.item)].join(); let all = bars.get(kind); if (!all) bars.set(kind, (all = toolsFor(f))); bar.replaceChildren(...all); bar.scrollLeft = same ? sl : 0;
 }
 function toolsFor(f) {
   const list = !f ? rootTools() : f.k === 'main' ? mainTools(f.item) : f.k === 'ovl' ? ovlTools(f.item) : audTools();

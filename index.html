@@ -79,6 +79,7 @@ svg.i{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.7;stro
 <symbol id="i-rot" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/></symbol>
 <symbol id="i-flip" viewBox="0 0 24 24"><path d="M12 3v18M9 7L4 17h5zM15 7l5 10h-5z"/></symbol>
 <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><path d="M8 8.5L20 18M8 15.5L20 6"/></symbol>
+<symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8.5h15l-4-4M20 15.5H5l4 4"/></symbol>
 <symbol id="i-cut" viewBox="0 0 24 24"><circle cx="12" cy="9.6" r="2.9"/><path d="M6.6 18.4c.5-2.9 2.7-4.4 5.4-4.4s4.9 1.5 5.4 4.4"/><path d="M3 8V5.5A2.5 2.5 0 015.5 3H8M16 3h2.5A2.5 2.5 0 0121 5.5V8M21 16v2.5a2.5 2.5 0 01-2.5 2.5H16M8 21H5.5A2.5 2.5 0 013 18.5V16"/></symbol>
 </svg>
 
@@ -216,7 +217,7 @@ input.inp{width:100%;height:48px;background:var(--s2);border:0;border-radius:14p
 .it .tx{flex:1;min-width:0;text-align:left}
 .it .tx b{display:block;font-size:16px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .it .tx span{display:block;font-size:14px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.it .pv{background:var(--s2)}.it .pv svg.i{width:22px;height:22px}
+.it .art svg{color:rgba(255,255,255,.88)}.it .pv{background:var(--s2)}.it .pv svg.i{width:22px;height:22px}
 .it.song{content-visibility:auto;contain-intrinsic-size:auto 70px}
 .it.song{cursor:pointer}.it .use:active{opacity:.6}.it.song.play .tx b{color:var(--acc)}.it.song.play .pv{background:var(--ink);color:#111}
 .spin{width:20px;height:20px;border-radius:50%;border:2.5px solid var(--s3);border-top-color:var(--ink);animation:sp .7s linear infinite}
@@ -233,7 +234,8 @@ input.inp{width:100%;height:48px;background:var(--s2);border:0;border-radius:14p
 #exp{position:fixed;inset:0;z-index:30;background:var(--bg);display:none;flex-direction:column;overflow-y:auto;padding:calc(var(--st) + 10px) 20px calc(var(--sb) + 18px)}
 #exp.on{display:flex}
 #exp .wrap{flex:1 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center}
-#exp video{max-width:100%;max-height:56vh;border-radius:14px;background:#111}#exp.song video{max-height:30vh}#exp.song .wrap{gap:10px}@media(max-height:700px){#exp video{max-height:44vh}#exp.song video{max-height:22vh}}
+#exp video{max-width:100%;max-height:56vh;border-radius:14px;background:#111}@media(max-height:700px){#exp video{max-height:44vh}}
+#exp:has(.cred) video{max-height:44vh}@media(max-height:700px){#exp:has(.cred) video{max-height:32vh}}
 .ring{width:132px;height:132px}
 .ring circle{fill:none;stroke-width:6;stroke:var(--s2)}.ring circle+circle{stroke:var(--acc)}
 #exp .big{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums}
@@ -279,15 +281,10 @@ body.drop::after{content:"Suelta aquí tus vídeos, fotos o audios";position:fix
 .pk-time{display:flex;align-items:center;justify-content:center;gap:6px;font-size:15px;font-variant-numeric:tabular-nums}.pk-time b{min-width:62px;text-align:center;font-weight:600}
 .pk-time .ibtn{height:42px}.pk-time svg.i{width:20px;height:20px}.pk-time .fwd svg{transform:scaleX(-1)}
 .pk-more{display:flex;justify-content:center;gap:10px;margin-top:2px}
-/* canción entera, con Edits */
-.wh{display:flex;align-items:center;gap:14px;margin:0 0 14px}.wh .pk-cov{position:relative;width:56px;height:56px;margin:0;border-radius:11px}.wh .pk-cov img{position:absolute;inset:0}
-.wh .tx,.xsong .tx{flex:1;min-width:0;display:flex;flex-direction:column}.wh b{font-size:17px}.wh .tx>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wh span,.xsong span{font-size:14px;color:var(--mut);line-height:1.35}
-.steps{list-style:none;margin:0 0 14px;padding:0;counter-reset:n;display:grid;gap:10px;font-size:15px;line-height:1.35;text-align:left}.steps li{counter-increment:n;display:flex;gap:12px}
-.steps li::before{content:counter(n);flex:none;width:24px;height:24px;border-radius:12px;background:var(--s3);font-size:13px;font-weight:700;display:grid;place-items:center;margin-top:-2px}
-.xsong{display:flex;align-items:center;gap:12px;margin:0 0 14px;padding:12px 8px 12px 14px;border-radius:16px;background:var(--s2)}.xsong>svg.i{flex:none;width:24px;height:24px;color:var(--mut)}.xsong .btn{flex:none;background:var(--s3)}
-.xnext{width:100%;max-width:420px;margin:12px auto 18px}.xnext>b{display:block;margin-bottom:12px;font-size:17px}.xnext .steps{margin:0}
-.btns .grow{flex:1}
-.seg+.steps{margin-top:16px}
+.jump{display:flex;justify-content:center;margin:12px 0 4px}.jump:empty{display:none}.jump .btn{max-width:100%;overflow:hidden}
+/* créditos de la música, al terminar de exportar */
+.cred{display:flex;align-items:center;gap:12px;width:100%;max-width:420px;margin:12px auto 16px;padding:12px 12px 12px 16px;border-radius:16px;background:var(--s1)}
+.cred .tx{flex:1;min-width:0;text-align:left}.cred b{display:block;font-size:15px}.cred span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-size:14px;line-height:1.35;color:var(--mut)}.cred small{display:block;margin-top:6px;font-size:13px;line-height:1.35}.cred .btn{flex:none;background:var(--s3)}
 </style>
 <div id="scrim"></div>
 <div id="sheet"><div class="sh-h"><button class="ibtn" id="shK" aria-label="Volver a la lista" style="display:none;margin-left:-12px"><svg class="i"><use href="#i-back"/></svg></button><h3 id="shT"></h3><button class="ibtn" id="shX" aria-label="Listo"><svg class="i"><use href="#i-check"/></svg></button></div><div class="sh-b" id="shB"></div><div class="sh-f" id="shF"></div></div>

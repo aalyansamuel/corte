@@ -35,17 +35,19 @@ function bars(cv, W, H, dpr, lv, from, step, thick, col) { // barras redondeadas
 
 // Una foto sola, sin tocar todavía su duración: como en Instagram, dura los segundos de canción que elijas
 export const loose = (p) => p.main.length === 1 && p.main[0].kind === 'image' && p.main[0].out === PHOTO && !p.ovl.length && !p.aud.length;
-// seek: { from, len }, para abrirlo en un trozo concreto. tabs: la cabecera, si de esta canción hay algo más que lo que suena aquí
+// seek: { from, len }, para abrirlo en un trozo concreto. tabs: la cabecera de una muestra. editId: cambia esa canción de la línea de
+// tiempo; si `m` es otra distinta, ocupa su sitio
+export const sampleOf = (m) => /^(deezer|itunes)$/.test(m?.src || '') && m.dur < 95; // ¿es la muestra de un éxito?
 export async function openFragment(m, { startAt = null, editId = null, quick = false, back = null, seek = null, tabs = null } = {}) {
   const pid = S.project?.id, ab = await getAudioBuffer(m); if (!pid || S.project?.id !== pid) return; if (!ab) return toast('No se pudo leer el audio');
   if (!m.peaks) await computePeaks(m); if (S.project?.id !== pid) return; quick ||= !editId && loose(S.project);
-  const edit = editId && S.project.aud.find((a) => a.id === editId), total = ab.duration, sp = edit?.speed || 1, T = projDur(), MIN = Math.min(0.5, total), t0 = S.t;
+  const edit = editId && S.project.aud.find((a) => a.id === editId), swap = edit && edit.mid !== m.id, total = ab.duration, sp = edit?.speed || 1, T = projDur(), MIN = Math.min(0.5, total), t0 = S.t;
   const start = edit ? edit.start : startAt != null ? startAt : S.project.aud.length && S.t < T - 0.5 ? S.t : 0; // la primera canción, desde el principio; las demás, en el cabezal
   const projLen = Math.max(0, T - start) * sp; // lo que falta hasta el final del vídeo, medido en la canción
   const spots = hotspots(m.peaks, total); // si no se dice otra cosa, se abre en la parte que más destaca
-  let len = edit ? Math.min(edit.dur * sp, total) : clamp(projLen > 0.5 && !quick ? projLen : 15, Math.min(1, total), total), from = clamp(edit ? edit.in : spots[0] ?? (total > 40 ? total * 0.3 : 0), 0, total - len);
+  let len = edit ? Math.min(edit.dur * sp, total) : clamp(projLen > 0.5 && !quick ? projLen : 15, Math.min(1, total), total), from = clamp(edit && !swap ? edit.in : spots[0] ?? (total > 40 ? total * 0.3 : 0), 0, total - len);
   if (seek) { len = clamp(seek.len, MIN, total); from = clamp(seek.from, 0, total - len); }
-  let sticker = !!seek?.sticker; const half = /^(deezer|itunes)$/.test(m.src) && total < 95; // de los éxitos, aquí solo hay una muestra
+  let sticker = !!seek?.sticker; const half = sampleOf(m);
   const art = m.meta?.artMid && S.media.get(m.meta.artMid), name = m.meta?.title || m.name;
   const alive = S.project.main.length > 1 || S.project.ovl.length > 0 || S.project.main.some((c) => c.kind === 'video' || c.anIn !== 'none' || c.anOut !== 'none'); // ¿hay algo que mover arriba?
 
@@ -140,7 +142,7 @@ export async function openFragment(m, { startAt = null, editId = null, quick = f
   if (projLen > 0.5 && projLen < total - 0.05 && !quick) list.unshift([+(projLen + 1e-4).toFixed(4), 'Vídeo']); // esa pizca evita que se marquen dos si coincide con otra
   list.push([+total.toFixed(2), half ? Math.round(total) + ' s' : 'Entera']);
   const mark = () => list.find(([v]) => Math.abs(v - len) < 0.05)?.[0] ?? '', secs = strip(list, mark(), (v) => { ask(false); steady(true); halt(); len = +v > total - 0.02 ? total : +v; const f = clamp(from, 0, total - len); pos = f; settle(f, () => play(f)); });
-  const top = el('pk-top', el('pk-song', h('span', { class: 'pk-cov' }, art ? h('img', { src: art.url, alt: '' }) : icon('music')), h('b', {}, name), h('span', {}, [m.meta?.artist, half && 'muestra para escuchar'].filter(Boolean).join(' · '))), el('pk-secs', secs));
+  const top = el('pk-top', el('pk-song', h('span', { class: 'pk-cov' }, art ? h('img', { src: art.url, alt: '' }) : icon('music')), h('b', {}, name), h('span', {}, m.meta?.artist || '')), el('pk-secs', secs));
   const ask = (on) => { top.classList.toggle('ask', on); wave.classList.toggle('ask', on); sec.setAttribute('aria-expanded', on); if (on) secs.paint(mark()); }; // con las duraciones salen también los tiradores; si no, deslizar desde cualquier sitio mueve la canción
 
   // ---------- si la tienes en un archivo ----------
@@ -157,14 +159,18 @@ export async function openFragment(m, { startAt = null, editId = null, quick = f
   function use() {
     halt(); if (S.project?.id !== pid) return closeSheet(); steady(true); touch(); m._ab ||= ab; m._abP ||= Promise.resolve(ab);
     const cur = edit && S.project.aud.find((a) => a.id === editId);
-    if (cur) { cur.in = from; cur.dur = len / sp; if (cur.mid !== m.id) { cur.mid = m.id; cur.name = name; cur.src = m.src; } }
+    if (cur) {
+      cur.in = from; cur.dur = len / sp; if (cur.mid !== m.id) { // otra canción en su sitio; si tenía sticker, dice la nueva
+        const was = S.media.get(cur.mid)?.meta; for (const o of S.project.ovl) if (o.type === 'song' && o.title === was?.title) Object.assign(o, { title: name, artist: m.meta?.artist || '', artMid: m.meta?.artMid || null });
+        cur.mid = m.id; cur.name = name; cur.src = m.src; }
+    }
     else {
-      const a = { ...mkAudio(m, start), in: from, dur: len, name }; S.project.aud.push(a); if (half || m.src === 'openverse') delete S.project.song; // vale lo último que se elige: esta, o la que se iba a poner entera en Edits
+      const a = { ...mkAudio(m, start), in: from, dur: len, name }; S.project.aud.push(a);
       if (quick) { const n = S.project.main.length; for (const c of S.project.main) if (c.kind === 'image') c.out = Math.max(0.5, len / n); } // «Foto + canción»: las fotos duran lo que la canción
       if (sticker) S.project.ovl.push(mkSong(start, Math.min(len, Math.max(projDur(), 1)), { ...m.meta }));
       select({ k: 'aud', id: a.id });
     }
-    changed(); if (quick) bus.emit('fit'); closeSheet(); toast(edit ? 'Canción actualizada' : 'Canción añadida');
+    changed(); if (quick) bus.emit('fit'); closeSheet(); toast(swap ? 'Canción cambiada' : edit ? 'Canción actualizada' : 'Canción añadida');
   }
 
   wave.st = () => ({ from, len, total, pos: now(), on: !!src, pps, spots }); // para las pruebas
