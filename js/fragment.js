@@ -159,7 +159,7 @@ export async function openFragment(m, { startAt = null, editId = null, quick = f
     const cur = edit && S.project.aud.find((a) => a.id === editId);
     if (cur) { cur.in = from; cur.dur = len / sp; if (cur.mid !== m.id) { cur.mid = m.id; cur.name = name; cur.src = m.src; } }
     else {
-      const a = { ...mkAudio(m, start), in: from, dur: len, name }; S.project.aud.push(a); if (half) delete S.project.song; // vale lo último que se elige: o la muestra, o la canción entera en Edits
+      const a = { ...mkAudio(m, start), in: from, dur: len, name }; S.project.aud.push(a); if (half || m.src === 'openverse') delete S.project.song; // vale lo último que se elige: esta, o la que se iba a poner entera en Edits
       if (quick) { const n = S.project.main.length; for (const c of S.project.main) if (c.kind === 'image') c.out = Math.max(0.5, len / n); } // «Foto + canción»: las fotos duran lo que la canción
       if (sticker) S.project.ovl.push(mkSong(start, Math.min(len, Math.max(projDur(), 1)), { ...m.meta }));
       select({ k: 'aud', id: a.id });
