@@ -1,6 +1,6 @@
 // El editor: abrir y cerrar proyectos y los dos flujos de inicio. Se carga justo después de enseñar la pantalla de inicio.
-import { S, bus, $, newProject, saveProject, isEmpty, isBlank, db, toast, dialog, promptDlg, confirmDlg, changed, mkClip, busy, uid, idle } from './core.js';
-import { loadMediaRecord, importFiles, loadMB, getAudioBuffer, releaseMedia, sweepMedia, savingMedia } from './media.js';
+import { S, bus, $, newProject, saveProject, isEmpty, isBlank, db, toast, dialog, promptDlg, confirmDlg, changed, mkClip, busy, uid, idle, sleep, today } from './core.js';
+import { loadMedia, loadMediaRecord, importFiles, warmScan, getAudioBuffer, releaseMedia, sweepMedia, savingMedia } from './media.js';
 import { initPlayer, resizePreview, seek, pause, dropAllVideos, PV, requestDraw } from './player.js';
 import { dropMix } from './sound.js';
 import { initTimeline, fitZoom } from './timeline.js';
@@ -8,6 +8,7 @@ import { initUI, renderTools, updateHeader, UI, addMain } from './ui.js';
 import { openMusic, prefetchMusic } from './music.js';
 import { dropTemp } from './export.js';
 import { fontCss, clearCaches } from './render.js';
+import { warmGL } from './gl.js';
 import { closeSheet } from './kit.js';
 
 let home = async () => {}; // vuelve a pintar la lista de proyectos
@@ -30,9 +31,8 @@ function cleanOld(p) {
 export async function openProject(id) {
   const p = (await db.get('proj', id))?.data; if (!p || S.project) return;
   cleanOld(p); p.ovl = p.ovl.filter((o) => !isBlank(o)); if (!p.kept && !isEmpty(p)) p.kept = true;
-  const lost = [];
-  await Promise.all([...usedMids(p)].map(async (id) => { let r = null; try { r = await loadMediaRecord(id); } catch { r = await loadMediaRecord(id).catch(() => null); } if (!r) lost.push(id); else if (r.meta?.artMid) loadMediaRecord(r.meta.artMid).catch(() => {}); }));
-  if (S.project) return;
+  const lost = await loadMedia([...usedMids(p)]); if (S.project) return;
+  for (const r of [...S.media.values()]) if (r.meta?.artMid) loadMediaRecord(r.meta.artMid).catch(() => {});
   if (lost.length) { // no se toca nada del proyecto guardado sin que lo decidas tú
     const ms = new Set(lost);
     if (ms.has(p.bg.mid)) p.bg = { mode: p.bg.mode === 'image' ? 'color' : p.bg.mode, color: p.bg.color };
@@ -51,21 +51,20 @@ function start(p) {
 // con el proyecto ya en pantalla: sonido, fuentes, exportador y música quedan preparados
 function getReady() {
   idle(async () => {
-    const p = S.project; if (!p) return; prefetchMusic(); fontCss();
-    await Promise.all([...new Set([...p.aud, ...p.main.filter((c) => !c.mute), ...p.ovl].map((x) => x.mid))].map(async (id) => { const r = S.media.get(id); if (r && r.kind !== 'image' && !r._ab && (await getAudioBuffer(r)) && S.project === p) bus.emit('media', id); }));
-    if (S.project === p) loadMB();
+    const p = S.project; if (!p) return; prefetchMusic(); fontCss(); const heard = new Set([...p.aud, ...p.main.filter((c) => !c.mute), ...p.ovl].map((x) => x.mid));
+    await Promise.all([...heard].map(async (id) => { const r = S.media.get(id); if (r && r.kind !== 'image' && !r._ab && (await getAudioBuffer(r)) && S.project === p) bus.emit('media', id); }));
+    idle(() => S.project === p && warmGL());
   });
 }
 const SIDE = 480; // miniatura cuadrada de la pantalla de inicio: el centro de lo que se está viendo
-function snapshotThumb() {
-  if (!PV.W) return null;
-  try { const c = document.createElement('canvas'), s = Math.min(PV.W, PV.H), n = Math.min(SIDE, s); c.width = c.height = n; const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(PV.canvas, (PV.W - s) / 2, (PV.H - s) / 2, s, s, 0, 0, n, n); return c.toDataURL('image/jpeg', 0.74); } catch { return null; }
+function snap() { // copia de lo que se ve; pasarla a JPG, que tarda más, puede esperar
+  if (!PV.W || isEmpty(S.project)) return null; const c = document.createElement('canvas'), s = Math.min(PV.W, PV.H), n = (c.width = c.height = Math.min(SIDE, s)), x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(PV.canvas, (PV.W - s) / 2, (PV.H - s) / 2, s, s, 0, 0, n, n); return c;
 }
+const jpg = (c) => { try { return c.toDataURL('image/jpeg', 0.74); } catch { return null; } };
 async function goHome() {
   pause(); closeSheet(); if (!S.project) return showView('home');
-  if (!isEmpty(S.project)) S.project.thumb = snapshotThumb();
-  const p = S.project; dropAllVideos(); dropMix(); S.project = null; S.sel = null; S.hist = []; S.fut = []; releaseMedia(); clearCaches();
-  busy(null); showView('home'); await saveProject(p); await home(); tidy();
+  const p = S.project, shot = snap(); dropAllVideos(); dropMix(); S.project = null; S.sel = null; S.hist = []; S.fut = []; releaseMedia(); clearCaches();
+  busy(null); showView('home'); const saved = saveProject(p); await sleep(30); if (shot) { p.thumb = jpg(shot); await saveProject(p); } else await saved; await home(); tidy();
 }
 // con la app en reposo: fuera los archivos que ya no usa ningún proyecto
 const tidy = () => idle(async () => { if (S.project) return; await savingMedia(); sweepMedia(async () => { const s = new Set(); for (const r of await db.all('proj')) for (const m of usedMids(r.data)) s.add(m); return s; }); }, 4000);
@@ -83,10 +82,10 @@ export async function projectMenu(id) {
 
 // ---------- flujos de inicio ----------
 // `files`: los archivos, o la promesa de los que se están eligiendo
-export function newFlow(files) { start(newProject()); addMain(files); }
+export function newFlow(files) { warmScan(); start(newProject()); addMain(files); }
 export async function quickFlow(picked) {
-  const files = await picked; if (!files.length) return;
-  const p = newProject(); p.name = 'Foto con música ' + new Date().toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }); start(p);
+  warmScan(); const files = await picked; if (!files.length) return;
+  const p = newProject(); p.name = 'Foto con música ' + today(); start(p);
   busy('Importando…'); const recs = (await importFiles(files)).filter((r) => r.kind === 'image'); busy(null); if (S.project !== p) return;
   if (!recs.length) return goHome();
   const ratio = await dialog({ title: '¿Dónde lo vas a publicar?', buttons: [['Historia o reel', '9:16'], ['Publicación', '4:5'], ['Publicación', '3:4'], ['Cuadrada', '1:1']].map(([n, value], i) => ({ label: `${n} · ${value}`, value, acc: !i })), cancel: true, stack: true });
@@ -108,6 +107,6 @@ function initDrop() {
 
 export function initEditor(renderHome) {
   home = renderHome; initPlayer(); initTimeline(); initUI(); initDrop(); UI.onBack = goHome;
-  document.addEventListener('visibilitychange', () => { if (document.hidden && S.project) { if (!isEmpty(S.project)) S.project.thumb = snapshotThumb(); saveProject(S.project).then(home); } }); // y la portada queda lista para la próxima vez que se abra la app
+  document.addEventListener('visibilitychange', () => { if (document.hidden && S.project) { const c = snap(); if (c) S.project.thumb = jpg(c); saveProject(S.project).then(home); } }); // y la portada queda lista para la próxima vez que se abra la app
   dropTemp(); tidy();
 }

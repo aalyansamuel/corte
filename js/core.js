@@ -60,15 +60,17 @@ export function nearestRatio(w, h) {
   for (const [k, [a, b]] of Object.entries(RATIOS)) { const d = Math.abs(Math.log(r / (a / b))); if (d < bd) { bd = d; best = k; } }
   return best;
 }
+export const today = (d = new Date()) => d.getDate() + ' ' + 'ene feb mar abr may jun jul ago sept oct nov dic'.split(' ')[d.getMonth()];
 export function newProject() {
   const d = new Date();
-  return { id: uid(), v: 1, name: 'Proyecto ' + d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }),
+  return { id: uid(), v: 1, name: `Proyecto ${today(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
     created: Date.now(), updated: Date.now(), ratio: '9:16', clean: 1, bg: { mode: 'color', color: '#000000' }, main: [], ovl: [], aud: [],
     exp: { res: 1080, fps: 30, q: 'max', codec: 'avc', mbps: 0 } };
 }
 const baseVisual = () => ({ speed: 1, vol: 1, mute: false, fadeIn: 0, fadeOut: 0, x: 0, y: 0, scale: 1, rot: 0, flip: false, fit: 'contain', filter: 'none', fint: 1, adj: {}, kb: 0, anIn: 'none', anOut: 'none', anDur: 0.5, op: 1 });
+export const PHOTO = 3; // lo que dura una foto recién añadida
 export function mkClip(m) {
-  return { id: uid(), mid: m.id, kind: m.kind, in: 0, out: m.kind === 'video' ? m.dur : 3, ...baseVisual(), tr: { type: 'none', dur: 0.5 } };
+  return { id: uid(), mid: m.id, kind: m.kind, in: 0, out: m.kind === 'video' ? m.dur : PHOTO, ...baseVisual(), tr: { type: 'none', dur: 0.5 } };
 }
 // todo lo que se añade entra tal cual: sin animaciones, fundidos ni sombras hasta que se elijan
 export function mkOverlayMedia(m, start) { return { ...mkClip(m), type: 'media', start, scale: 0.55 }; }
@@ -157,27 +159,28 @@ const saveSoon = debounce(() => saveProject(S.project), 700);
 export function changed() { if (!S.project) return; S.project.updated = Date.now(); bus.emit('change'); saveSoon(); }
 
 // ---------- IndexedDB ----------
-let dbp = null;
-function idb() {
-  return (dbp ||= new Promise((res, rej) => {
+export function base(name, version, setup) { // una base de datos: { put, get, all, keys, del, many }
+  let dbp = null;
+  const idb = () => (dbp ||= new Promise((res, rej) => {
     if (!('indexedDB' in window)) return rej(new Error('sin IndexedDB'));
-    const r = indexedDB.open('corte', 2);
-    r.onupgradeneeded = () => { const d = r.result; for (const n of ['proj', 'media']) if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: 'id' }); if (!d.objectStoreNames.contains('blob')) d.createObjectStore('blob'); };
+    const r = indexedDB.open(name, version); r.onupgradeneeded = () => setup(r.result);
     r.onsuccess = () => { const d = r.result; d.onclose = () => (dbp = null); d.onversionchange = () => { d.close(); dbp = null; }; res(d); }; r.onerror = () => rej(r.error);
   }).catch((e) => { dbp = null; throw e; }));
+  async function op(store, mode, fn, again = true) {
+    const d = await idb();
+    try { return await new Promise((res, rej) => { const tx = d.transaction(store, mode); const r = fn(tx); tx.oncomplete = () => res(Array.isArray(r) ? r.map((q) => q.result) : r && r.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('Operación cancelada')); }); }
+    catch (e) { if (!again || !/InvalidState|Unknown/.test(e?.name || '')) throw e; dbp = null; return op(store, mode, fn, false); } // Safari pierde a veces la conexión tras un rato en segundo plano
+  }
+  return {
+    put: (s, v, k) => op(s, 'readwrite', (t) => (k === undefined ? t.objectStore(s).put(v) : t.objectStore(s).put(v, k))),
+    get: (s, k) => op(s, 'readonly', (t) => t.objectStore(s).get(k)),
+    all: (s) => op(s, 'readonly', (t) => t.objectStore(s).getAll()),
+    keys: (s) => op(s, 'readonly', (t) => t.objectStore(s).getAllKeys()),
+    del: (s, k) => op(s, 'readwrite', (t) => t.objectStore(s).delete(k)),
+    many: (list) => (list.length ? op([...new Set(list.map((x) => x[0]))], 'readonly', (t) => list.map(([s, k]) => t.objectStore(s).get(k))) : Promise.resolve([])), // varias lecturas de una vez
+  };
 }
-async function op(store, mode, fn, again = true) {
-  const d = await idb();
-  try { return await new Promise((res, rej) => { const tx = d.transaction(store, mode); const r = fn(tx.objectStore(store)); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('Operación cancelada')); }); }
-  catch (e) { if (!again || !/InvalidState|Unknown/.test(e?.name || '')) throw e; dbp = null; return op(store, mode, fn, false); } // Safari pierde a veces la conexión tras un rato en segundo plano
-}
-export const db = {
-  put: (s, v, k) => op(s, 'readwrite', (o) => (k === undefined ? o.put(v) : o.put(v, k))),
-  get: (s, k) => op(s, 'readonly', (o) => o.get(k)),
-  all: (s) => op(s, 'readonly', (o) => o.getAll()),
-  keys: (s) => op(s, 'readonly', (o) => o.getAllKeys()),
-  del: (s, k) => op(s, 'readwrite', (o) => o.delete(k)),
-};
+export const db = base('corte', 2, (d) => { for (const n of ['proj', 'media']) if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: 'id' }); if (!d.objectStoreNames.contains('blob')) d.createObjectStore('blob'); });
 let saveWarned = false;
 export const isEmpty = (p) => !p.main.length && !p.ovl.length && !p.aud.length;
 export async function saveProject(p) {

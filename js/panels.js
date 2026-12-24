@@ -3,7 +3,7 @@ import { S, h, icon, touch, changed, findSel, select, layoutMain, mainEnd, ovDur
 import { openSheet, closeSheet, sheetOpen, slider, strip, seg, colors, label, note, toggle, btn, btns, pickFiles } from './kit.js';
 import { FILTERS, ADJUST, TRANSITIONS, ANIMS, FONTS, effAdj, fontOf } from './render.js';
 import { grade } from './gl.js';
-import { importBlob, importFiles, getAudioBuffer } from './media.js';
+import { importBlob, importFiles, getAudioBuffer, thumbNear, thumbAlone } from './media.js';
 import { play, pause, seek } from './player.js';
 import { audioMode } from './sound.js';
 
@@ -60,13 +60,14 @@ export function transitionPanel(i) {
   const c = S.project.main[i]; if (!c) return; select({ k: 'main', id: c.id });
   openSheet('Transición', (b) => transitionBody(b, c.id));
 }
-// las muestras se pintan después de abrir el panel y de una en una: el panel aparece al instante
+// Las muestras se pintan después de abrir el panel y de una en una: el panel aparece al instante. Las de la última imagen se guardan
+let samples = { of: null, done: new Map() };
 function swatch(it) {
-  const rec = S.media.get(it.mid), im = rec?.thumbImgs?.[0]?.img, todo = [];
-  const paint = ([v]) => { const c = h('canvas', { class: 'sw', width: 128, height: 128 }); todo.push([c, v]); return c; };
-  const put = (c, src, w, hh) => { const s = Math.max(128 / w, 128 / hh), x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 64 - (w * s) / 2, 64 - (hh * s) / 2, w * s, hh * s); };
-  paint.run = () => afterPaint(() => { if (!im || !im.naturalWidth) return; const w = im.naturalWidth, hh = im.naturalHeight; for (const [c] of todo) put(c, im, w, hh);
-    const step = () => { const q = todo.shift(); if (!q || !q[0].isConnected) return; if (q[1] !== 'none') { const g = grade(im, w, hh, effAdj({ filter: q[1], fint: 1, adj: {} }), 160); if (g) { q[0].getContext('2d').clearRect(0, 0, 128, 128); put(q[0], g, g.width, g.height); } } setTimeout(step); }; setTimeout(step, 30); });
+  const q = thumbNear(S.media.get(it.mid), it.in || 0), of = it.mid + ':' + (q?.t ?? ''), todo = []; if (samples.of !== of) samples = { of, done: new Map() }; const { done } = samples;
+  const paint = ([v]) => { let c = done.get(v); if (!c) todo.push([(c = h('canvas', { class: 'sw', width: 128, height: 128 })), v]); return c; };
+  const put = (c, src, w, hh) => { const s = Math.max(128 / w, 128 / hh), x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.clearRect(0, 0, 128, 128); x.drawImage(src, 64 - (w * s) / 2, 64 - (hh * s) / 2, w * s, hh * s); };
+  paint.run = () => todo.length && afterPaint(() => { const im = thumbAlone(q); if (!im) return; const w = im.width, hh = im.height; for (const [c] of todo) put(c, im, w, hh);
+    const step = () => { const j = todo.shift(); if (!j || !j[0].isConnected) return; const [c, v] = j; if (v !== 'none') { const g = grade(im, w, hh, effAdj({ filter: v, fint: 1, adj: {} }), 160, false, of); if (g) put(c, g, g.width, g.height); } done.set(v, c); setTimeout(step); }; setTimeout(step, 30); });
   return paint;
 }
 export function filterPanel(tab = 'filter') {

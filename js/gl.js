@@ -1,5 +1,5 @@
 // Corrección de color con WebGL (Safari no admite ctx.filter en canvas 2D).
-let gl = null, cv = null, prog = null, tex = null, U = {}, failed = false, scratch = null;
+let gl = null, cv = null, prog = null, tex = null, U = {}, failed = false, scratch = null, last = null, lastKey = null; // last: la imagen que ya está en la gráfica
 
 const VS = `attribute vec2 p;varying vec2 uv;void main(){uv=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}`;
 // precisión alta: con la media, el iPhone calcula las coordenadas con 16 bits y las fotos grandes pierden definición al ponerles un filtro
@@ -49,7 +49,7 @@ function init() {
     tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
     for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
     for (const n of ['t', 'px', 'bri', 'con', 'sat', 'warm', 'tint', 'fade', 'gray', 'sep', 'vig', 'sh', 'hl', 'shp']) U[n] = gl.getUniformLocation(prog, n);
-    cv.addEventListener('webglcontextlost', (e) => { e.preventDefault(); gl = null; });
+    last = null; cv.addEventListener('webglcontextlost', (e) => { e.preventDefault(); gl = null; });
   } catch (e) { console.warn('WebGL no disponible', e); failed = true; gl = null; }
   return gl;
 }
@@ -57,20 +57,23 @@ function init() {
 export const ADJ_KEYS = ['bri', 'con', 'sat', 'warm', 'tint', 'sh', 'hl', 'fade', 'vig', 'shp', 'gray', 'sep'];
 export function isNeutral(a) { for (const k of ADJ_KEYS) if (Math.abs(a[k] || 0) > 1e-3) return false; return true; }
 
-// Devuelve un canvas con la imagen corregida, o null si no hay WebGL.
-export function grade(src, w, h, a, maxSide = 4096, opaque = false) {
-  if (!init()) return null;
+// Devuelve un canvas con la imagen corregida, o null si no hay WebGL. `key` identifica lo que hay en `src`: si es lo mismo que la última vez
+// (al mover un deslizador solo cambian los ajustes), no se vuelve a subir a la gráfica, que es lo que más tarda
+export function grade(src, w, h, a, maxSide = 4096, opaque = false, key = null) {
+  if (!init()) return null; const same = key != null && key === lastKey && src === last;
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !opaque); // conserva la transparencia de los PNG
   const r = Math.min(1, maxSide / Math.max(w, h)); w = Math.max(2, Math.round(w * r)); h = Math.max(2, Math.round(h * r));
   if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
   gl.viewport(0, 0, w, h);
-  try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); }
+  if (!same) { last = null; try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); }
   catch (e) { // algunos navegadores no aceptan OffscreenCanvas como textura: se copia a un canvas normal
     try { scratch ||= document.createElement('canvas'); const sw = src.width || w, shh = src.height || h; if (scratch.width !== sw || scratch.height !== shh) { scratch.width = sw; scratch.height = shh; } scratch.getContext('2d').drawImage(src, 0, 0); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, scratch); }
     catch (e2) { console.warn(e2); return null; }
-  }
+  } last = src; lastKey = key; }
   gl.uniform1i(U.t, 0); gl.uniform2f(U.px, 1 / w, 1 / h);
   for (const k of ADJ_KEYS) gl.uniform1f(U[k], a[k] || 0);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   return cv;
 }
+// en un rato libre se deja todo listo: el primer filtro sale al momento
+export function warmGL() { if (gl || failed) return; const c = document.createElement('canvas'); c.width = c.height = 2; c.getContext('2d').fillRect(0, 0, 2, 2); grade(c, 2, 2, { sat: 0.1 }, 2, true); }

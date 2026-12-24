@@ -4,7 +4,7 @@ import { openSheet, pickFiles } from './kit.js';
 
 // el editor y sus piezas, pedidos a la vez para que no se esperen unos a otros
 let edP = null;
-const PARTS = ['editor', 'media', 'sound', 'player', 'render', 'gl', 'timeline', 'ui', 'panels', 'music', 'fragment', 'export'];
+const PARTS = ['editor', 'media', 'scan', 'sound', 'player', 'render', 'gl', 'timeline', 'ui', 'panels', 'music', 'songs', 'whole', 'fragment', 'export'];
 function editor() {
   if (!edP) { document.head.append(...PARTS.map((m) => h('link', { rel: 'modulepreload', href: `js/${m}.js` }))); edP = import('./editor.js').then((E) => { E.initEditor(renderHome); return E; }); edP.catch((e) => { console.error(e); edP = null; }); }
   return edP;
@@ -37,7 +37,8 @@ function tips() {
   const app = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   openSheet('Consejos', (b) => b.append(...[
     IN_CLAUDE && ['Estás en la versión de Claude', 'Edita y exporta con normalidad. Para buscar canciones y grabar tu voz, usa la que tienes en GitHub Pages.'],
-    ['Importa el original', 'Al elegir fotos o vídeos, toca «Opciones» y marca «Actual»: así el iPhone no los comprime.'],
+    ['Importa el original', 'Al elegir fotos o vídeos en la galería, toca «Opciones», abajo a la izquierda, y marca «Actual»: entran al momento y sin que el iPhone los comprima.'],
+    ['Usa canciones enteras', IN_CLAUDE ? 'Añade las tuyas en Música: se quedan guardadas y puedes elegir cualquier parte.' : 'Los éxitos se ponen con Edits, la app gratis de Instagram: elígelos en Música y, al exportar, Corte te dice cómo. Las de «Sin copyright» y las tuyas se usan enteras aquí mismo.'],
     ['Exporta a la medida', '1080p para Instagram y TikTok; 4K para guardarlo en tu galería.'],
     ['Súbelo sin perder calidad', 'En Instagram: Ajustes › Calidad de archivos multimedia › «Subir con la calidad más alta».'],
     ['Edita con las manos', 'Mantén pulsado un clip, un texto o una canción para moverlo. En la vista previa, pellizca para ampliar o girar.'],

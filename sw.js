@@ -1,8 +1,8 @@
 // Service worker: la app se abre desde el móvil, sin esperar a la red (salvo la búsqueda de música online).
 // Al publicar cambios hay que subir el número de versión: así se descarga lo nuevo una sola vez.
 // Aparte, para no bajarlos otra vez con cada versión: la librería de vídeo (LIB) y el recortador de fondos (carpeta bg, 31 MB, solo si se usa).
-const CACHE = 'corte-v5', LIB = 'corte-lib-1.66.5', LIBS = ['vendor/mediabunny.min.mjs'];
-const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'js/app.js', 'js/core.js', 'js/kit.js', 'js/editor.js', 'js/media.js', 'js/sound.js', 'js/gl.js', 'js/render.js', 'js/player.js',
+const CACHE = 'corte-v7', LIB = 'corte-lib-1.66.5', LIBS = ['vendor/mediabunny.min.mjs'];
+const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'js/app.js', 'js/core.js', 'js/kit.js', 'js/editor.js', 'js/media.js', 'js/scan.js', 'js/scan.worker.js', 'js/songs.js', 'js/whole.js', 'js/sound.js', 'js/gl.js', 'js/render.js', 'js/player.js',
   'js/timeline.js', 'js/panels.js', 'js/music.js', 'js/export.js', 'js/ui.js', 'js/fragment.js', 'js/cut.js', 'js/cut.worker.js', 'js/cut.engine.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 const KEEP = [CACHE, LIB, 'corte-fonts', 'corte-modelo-1'];

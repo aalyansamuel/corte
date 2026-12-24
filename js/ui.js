@@ -3,12 +3,13 @@ import { S, bus, $, h, icon, touch, changed, select, findSel, layoutMain, active
 import { unlockAudio } from './sound.js';
 import { closeSheet, sheetOpen, pickFiles } from './kit.js';
 import * as P from './panels.js';
-import { boxOf, inBox } from './render.js';
+import { boxOf, inBox, frameState } from './render.js';
 import { PV, viewT, pause, toggle, seek, requestDraw, previewSource } from './player.js';
 import { TL, fitZoom, zoomBy } from './timeline.js';
-import { importFiles, grabFrame, loadMB } from './media.js';
+import { importFiles, grabFrame, warmScan } from './media.js';
 import { openMusic } from './music.js';
 import { openFragment } from './fragment.js';
+import { openWhole, editSample, sampleOf } from './whole.js';
 import { openExport } from './export.js';
 
 export const UI = { onBack: null };
@@ -21,10 +22,8 @@ export function initUI() {
   $('#eExport').onclick = () => S.project && openExport(); $('#eAdd').onclick = () => addMain();
   $('#eBack').onclick = () => UI.onBack && UI.onBack();
   $('#eName').onclick = async () => { if (!S.project) return; const n = await promptDlg('Nombre del proyecto', S.project.name); if (n && S.project) { touch(); S.project.name = n; changed(); } };
-  $('#scrim').onclick = () => closeSheet();
-  $('#shX').onclick = () => closeSheet();
-  TL.onTapAdd = addMain; TL.onTapTransition = (i) => P.transitionPanel(i);
-  bus.on('select', () => { if (sheetOpen()) closeSheet(); renderTools(); requestDraw(); });
+  TL.onTapAdd = addMain; TL.onTapTransition = (i) => P.transitionPanel(i); TL.onTapSong = () => { pause(); openWhole(S.project.song, { kept: true }); };
+  bus.on('select', () => { if (sheetOpen()) closeSheet(); renderTools(); if (S.project && frameState(viewT()).dyn) requestDraw(); else updateSelBox(); }); // lo elegido se ve quieto: solo si está en plena animación cambia la imagen
   bus.on('change', () => { renderTools(); updateHeader(); updateTime(); });
   bus.on('time', updateTime);
   bus.on('play', () => { const b = $('#bPlay'); b.innerHTML = ''; b.append(icon(S.playing ? 'pause' : 'play')); });
@@ -64,18 +63,20 @@ function ovlTools(o) {
   return [T('split', 'Dividir', split), ...(v ? [T('speed', 'Velocidad', P.speedPanel), T('vol', 'Volumen', P.volumePanel)] : [cutTool(o)]), T('filter', 'Filtros', () => P.filterPanel()), anim, T('crop', 'Encuadre', P.transformPanel), T('dup', 'Duplicar', duplicate)];
 }
 function audTools() {
-  return [T('music', 'Fragmento', () => { unlockAudio(); const m = S.media.get(findSel().item.mid); if (m) openFragment(m, { editId: findSel().item.id }); }), T('vol', 'Volumen', P.volumePanel), T('speed', 'Velocidad', P.speedPanel),
+  return [T('music', 'Fragmento', () => { unlockAudio(); const { mid, id } = findSel().item, m = S.media.get(mid); if (m) sampleOf(m) ? editSample(m, id) : openFragment(m, { editId: id }); }), T('vol', 'Volumen', P.volumePanel), T('speed', 'Velocidad', P.speedPanel),
     T('scissors', 'Ajustar', P.fitAudioToVideo), T('split', 'Dividir', split), T('dup', 'Duplicar', duplicate)];
 }
-let lastSelId = undefined, toolSig = '';
+let lastSelId = undefined, toolSig = ''; const bars = new Map(); // los botones de cada tipo de elemento se hacen una vez
 export function renderTools() {
   const bar = $('#tools'); if (!S.project) return;
   const f = findSel(), sig = !f ? 'root' : [f.item.id, f.k, f.item.orig].join(); if (sig === toolSig) return; toolSig = sig; // la barra solo se rehace si cambian sus botones
   const sl = bar.scrollLeft, same = lastSelId === (S.sel && S.sel.id); lastSelId = S.sel && S.sel.id;
+  const kind = !f ? '' : [f.k, f.item.kind, f.item.type, !!f.item.orig].join(); let all = bars.get(kind); if (!all) bars.set(kind, (all = toolsFor(f))); bar.replaceChildren(...all); bar.scrollLeft = same ? sl : 0;
+}
+function toolsFor(f) {
   const list = !f ? rootTools() : f.k === 'main' ? mainTools(f.item) : f.k === 'ovl' ? ovlTools(f.item) : audTools();
   const make = (t, cls = '') => h('button', { class: 'tool' + cls, onclick: () => { if (!S.project) return; pause(); t.fn(); } }, icon(t.ic), h('span', {}, t.label));
-  const all = list.map((t) => make(t)); if (f) { all.unshift(h('button', { class: 'tool pin back', 'aria-label': 'Volver', onclick: () => select(null) }, icon('back'))); all.push(make(T('trash', 'Eliminar', remove), ' pin del')); }
-  bar.replaceChildren(...all); bar.scrollLeft = same ? sl : 0;
+  const all = list.map((t) => make(t)); if (f) { all.unshift(h('button', { class: 'tool pin back', 'aria-label': 'Volver', onclick: () => select(null) }, icon('back'))); all.push(make(T('trash', 'Eliminar', remove), ' pin del')); } return all;
 }
 // el recortador (y su red neuronal) solo se cargan la primera vez que se usan
 async function removeBg(it) {
@@ -90,13 +91,14 @@ function withMain(fn) {
 // ---------- acciones ----------
 // importa y devuelve los archivos solo si, al terminar, sigues en el mismo proyecto
 async function bring(files) {
-  const id = S.project.id; busy('Importando…'); let recs = []; try { recs = await importFiles(files); } finally { busy(null); }
+  const id = S.project.id, t = setTimeout(() => busy('Importando…'), 250); let recs = []; try { recs = await importFiles(files); } finally { clearTimeout(t); busy(null); }
   return S.project && S.project.id === id ? recs : [];
 }
 function infoLine(r) { return r.kind === 'video' ? `${r.w}×${r.h}${r.fps ? ' · ' + Math.round(r.fps) + ' fps' : ''}${r.bitrate ? ' · ' + Math.round(r.bitrate / 1e6) + ' Mbps' : ''}${r.hdr ? ' · HDR' : ''}` : `${r.w}×${r.h}`; }
-const FPS = [24, 25, 30, 50, 60];
+const FPS = [24, 25, 30, 50, 60], IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const firstTime = (k) => { try { return !localStorage.getItem(k) && (localStorage.setItem(k, '1'), true); } catch { return false; } }; // si no se elige «Actual», el iPhone convierte cada vídeo antes de entregarlo y eso es lo que más tarda: se cuenta una vez
 export async function addMain(given) { // los archivos, la promesa de los que se están eligiendo o nada: entonces se pide elegirlos
-  if (!S.project) return; const id = S.project.id, wait = Array.isArray(given) || given instanceof Promise ? given : pickFiles(); pause(); loadMB();
+  if (!S.project) return; const id = S.project.id, wait = Array.isArray(given) || given instanceof Promise ? given : pickFiles(); pause(); warmScan();
   const files = await wait; if (!files.length || S.project?.id !== id) return;
   const recs = await bring(files), vis = recs.filter((r) => r.kind !== 'audio'); if (!recs.length) return;
   touch(); const p = S.project, wasEmpty = !p.main.length;
@@ -107,10 +109,11 @@ export async function addMain(given) { // los archivos, la promesa de los que se
   p.main.splice(idx, 0, ...vis.map((r) => mkClip(r)));
   for (const r of recs.filter((r) => r.kind === 'audio')) p.aud.push(mkAudio(r, 0));
   changed(); if (wasEmpty) { fitZoom(); seek(0); }
-  if (vis[0] && recs.length === files.length && !recs.some((r) => r.blind)) toast(`Importado ${vis.length > 1 ? vis.length + ' archivos · ' : ''}${infoLine(vis[0])}`, 3200);
+  if (IOS && vis.some((r) => r.codec === 'avc') && firstTime('corte-actual')) toast('Consejo: al elegir vídeos en la galería, toca «Opciones», abajo a la izquierda, y marca «Actual». Entran al momento y sin que el iPhone los comprima.', 8000);
+  else if (vis[0] && recs.length === files.length && !recs.some((r) => r.blind)) toast(`Importado ${vis.length > 1 ? vis.length + ' archivos · ' : ''}${infoLine(vis[0])}`, 3200);
 }
 async function addOverlay() {
-  pause(); const files = await pickFiles('video/*,image/*', false); if (!files.length || !S.project) return;
+  pause(); warmScan(); const files = await pickFiles('video/*,image/*', false); if (!files.length || !S.project) return;
   const [r] = await bring(files); if (!r || r.kind === 'audio') return;
   touch(); const o = mkOverlayMedia(r, 0), at = P.placeAt(ovDur(o)); o.start = at.start; if (at.dur < ovDur(o)) o.out = at.dur;
   S.project.ovl.push(o); changed(); select({ k: 'ovl', id: o.id });
@@ -246,7 +249,7 @@ function initKeys() {
     const f = document.activeElement, slide = f?.type === 'range', k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
     if (!S.project || !shown('#editor') || shown('#modal') || shown('#exp') || (!slide && /INPUT|TEXTAREA|SELECT/.test(f?.tagName))) return;
     if (k === 'escape') { if (sheetOpen()) closeSheet(); else select(null); return; }
-    if ($('#sheet').classList.contains('full') && sheetOpen()) return; // buscador de música a pantalla completa
+    const sc = $('#scrim'); if (sheetOpen() && sc.style.display === 'block') { if (e.code === 'Space' && sc.space && !/INPUT|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); sc.space(); } return; } // buscador, selector de canción o exportar: lo de debajo no se toca
     if (e.code === 'Space') { e.preventDefault(); toggle(); }
     else if (mod && (k === 'z' || k === 'y')) { e.preventDefault(); pause(); if (k === 'y' || e.shiftKey) redo(); else undo(); }
     else if (mod && k === 'd') { e.preventDefault(); duplicate(); }

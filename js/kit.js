@@ -6,19 +6,23 @@ let onCloseFn = null;
 // over: la hoja puede tapar la vista previa; si no, ocupa como mucho lo que hay debajo y siempre se ve lo que se está cambiando.
 // Los paneles de edición se cierran con ✓; el resto (música, exportar, consejos), con ✕. back: vuelve a la hoja anterior.
 // title: un texto o, si el panel tiene pestañas, las propias pestañas, que ocupan su sitio
-export function openSheet(title, build, { full = false, over = false, back = null, onClose = null } = {}) {
+// dock: justo debajo de la vista previa, que se queda entera a la vista. done: { label, run }, el botón de la derecha acepta y el de la izquierda cancela.
+// tap: qué hace tocar la vista previa mientras está abierto
+export function openSheet(title, build, { full = false, over = false, dock = false, back = null, done = null, tap = null, onClose = null } = {}) {
   closeSheet(true); $('#toast').classList.remove('on'); // un aviso anterior no tapa el panel que se acaba de abrir
-  const x = $('#shX'), k = $('#shK'), quit = full || over, head = [].concat(title); $('#shT').replaceChildren(...head); $('.sh-h').classList.toggle('wide', head[0] instanceof Element && head[0].tagName !== 'IMG'); x.replaceChildren(icon(quit ? 'close' : 'check')); x.setAttribute('aria-label', quit ? 'Cerrar' : 'Listo'); k.style.display = back ? '' : 'none'; k.onclick = back;
+  const x = $('#shX'), k = $('#shK'), quit = full || over || dock, head = [].concat(title), out = () => closeSheet(); $('#shT').replaceChildren(...head); $('.sh-h').classList.toggle('wide', head[0] instanceof Element && head[0].tagName !== 'IMG');
+  x.className = done ? 'btn sm main' : 'ibtn'; x.replaceChildren(done ? done.label : icon(quit ? 'close' : 'check')); x.setAttribute('aria-label', done ? done.label : quit ? 'Cerrar' : 'Listo'); x.onclick = done ? () => done.run() : out;
+  k.style.display = back || done ? '' : 'none'; k.replaceChildren(icon(back ? 'back' : 'close')); k.setAttribute('aria-label', back ? 'Volver a la lista' : 'Cancelar'); k.onclick = back ? () => back() : out;
   const b = $('#shB'), f = $('#shF'); b.replaceChildren(); f.replaceChildren(); b.scrollTop = 0;
-  const sh = $('#sheet'); sh.classList.toggle('full', full); sh.style.transform = '';
-  const below = innerHeight - $('#stage').getBoundingClientRect().bottom; sh.style.maxHeight = full || over || below < 100 ? '' : Math.max(300, Math.round(below)) + 'px';
-  sh.classList.add('on');
-  $('#scrim').style.display = full || over ? 'block' : 'none';
+  const sh = $('#sheet'), scrim = $('#scrim'); sh.classList.toggle('full', full); sh.style.transform = '';
+  const below = Math.round(innerHeight - $('#stage').getBoundingClientRect().bottom); sh.style.maxHeight = dock ? Math.max(384, below) + 'px' : full || over || below < 100 ? '' : Math.max(300, below) + 'px'; sh.style.minHeight = dock ? below + 'px' : '';
+  sh.classList.add('on'); $('#toast').style.bottom = dock ? Math.min(Math.max(384, below) + 12, innerHeight - 64) + 'px' : ''; // con la onda a la vista, los avisos salen encima del panel
+  scrim.style.display = quit ? 'block' : 'none'; scrim.classList.toggle('clear', dock); scrim.onclick = tap || out; scrim.space = tap;
   onCloseFn = onClose; build(b, f);
 }
 export function closeSheet(silent) {
   const sh = $('#sheet'); if (!sh.classList.contains('on')) return;
-  sh.classList.remove('on'); sh.style.transform = sh.style.transition = ''; $('#scrim').style.display = 'none';
+  sh.classList.remove('on'); sh.style.transform = sh.style.transition = $('#toast').style.bottom = ''; $('#scrim').style.display = 'none';
   const f = onCloseFn; onCloseFn = null; if (f) f(silent);
 }
 export const sheetOpen = () => $('#sheet').classList.contains('on');

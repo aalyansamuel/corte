@@ -4,6 +4,7 @@
 // lo desplaza el navegador, sin repintar; solo se vuelve a dibujar al acercarse al borde o si algo cambia.
 import { S, bus, layoutMain, projDur, mainEnd, ovDur, clamp, lerp, touch, changed, select, fmt } from './core.js';
 import { seek, pause, peek } from './player.js';
+import { drawThumb, thumbNear } from './media.js';
 
 let wrap, sc, sp, cv, ctx, vw = 0, vh = 0, dpr = 1, lastSet = NaN, raf = 0, hold = false;
 let wheelT = 0, M = 0, CW = 0, ox = 0, pa = 0, pb = -1, liteUntil = 0, fullT = 0; // margen, ancho del dibujo, origen y tramo pintado (px del contenido)
@@ -12,7 +13,7 @@ let MAIN_Y = 32, MAIN_H = 60; // dónde va la fila de los clips y su alto; con e
 // tonos apagados y de la misma intensidad: se distinguen sin competir con tus imágenes
 const COLORS = { text: '#5a67a8', sticker: '#8a6a34', song: '#94546f', media: '#3b7294', audio: '#24594d', wave: '#86cbb7' }, UI = { acc: '#fff', ink: '#111', clip: '#232327', key: '#38383e', mut: '#a3a3ad' };
 let geo = null;
-export const TL = { onTapAdd: null, onTapTransition: null };
+export const TL = { onTapAdd: null, onTapTransition: null, onTapSong: null };
 
 export function initTimeline() {
   wrap = document.getElementById('tl'); sc = document.getElementById('tlS'); sp = document.getElementById('tlSp'); cv = document.getElementById('tlC'); ctx = cv.getContext('2d'); sp.append(cv);
@@ -32,8 +33,11 @@ export function initTimeline() {
     if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoomBy(Math.exp(-e.deltaY / 200)); }
     else if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); sc.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 24 : 1); }
   }, { passive: false });
-  bus.on('change', () => { updateSpacer(); draw(true); });
-  for (const ev of ['select', 'media', 'thumb']) bus.on(ev, () => { updateSpacer(); draw(); });
+  // solo se repinta si ha cambiado algo de lo que enseña: mover un filtro o un texto por la pantalla no la toca
+  let seen = '', mine = null; const KEYS = ['main', 'ovl', 'aud', 'id', 'mid', 'in', 'out', 'speed', 'start', 'dur', 'kind', 'type', 'tr', 'mute', 'vol', 'fadeIn', 'fadeOut', 'name', 'text', 'emoji', 'title', 'song', 'artist'];
+  bus.on('change', () => { updateSpacer(); const now = JSON.stringify(S.project, KEYS); if (now === seen && mine === S.project) return; seen = now; mine = S.project; draw(true); });
+  for (const ev of ['select', 'media']) bus.on(ev, () => { updateSpacer(); draw(); });
+  let thT = 0, thAt = 0; bus.on('thumb', () => { if (thT) return; const n = performance.now(); thT = setTimeout(() => { thT = 0; thAt = performance.now(); draw(); }, Math.max(0, thAt + 140 - n)); }); // con muchas fotos a la vez, las miniaturas se pintan por tandas
   bus.on('time', syncScroll); bus.on('fit', () => fitZoom());
 }
 function resize() {
@@ -74,7 +78,7 @@ function rowsFor(list, st, du) {
 function layout() {
   const p = S.project;
   const o = rowsFor(p.ovl, (x) => x.start, ovDur), a = rowsFor(p.aud, (x) => x.start, (x) => x.dur);
-  const gap = MAIN_H < 60 ? 5 : 10, top = MAIN_Y + MAIN_H + gap, avail = vh - top - gap * 0.6, want = o.n * OVL + a.n * AUD;
+  const gap = MAIN_H < 60 ? 5 : 10, top = MAIN_Y + MAIN_H + gap, avail = vh - top - gap * 0.6, want = o.n * OVL + (a.n + (p.song ? 1 : 0)) * AUD;
   const k = want > avail ? Math.max(0.55, avail / want) : 1;
   geo = { o, a, oh: OVL * k, ah: AUD * k, oy: top, ay: top + o.n * OVL * k };
 }
@@ -83,6 +87,7 @@ function rects() {
   L.forEach((e, i) => { const nx = L[i + 1]; out.push({ k: 'main', id: e.c.id, item: e.c, t0: e.start, t1: nx ? nx.start : e.end, y: MAIN_Y, h: MAIN_H, e }); });
   for (const it of p.ovl) out.push({ k: 'ovl', id: it.id, item: it, t0: it.start, t1: it.start + ovDur(it), y: geo.oy + geo.o.pos.get(it.id) * geo.oh, h: geo.oh - 4 });
   for (const it of p.aud) out.push({ k: 'aud', id: it.id, item: it, t0: it.start, t1: it.start + it.dur, y: geo.ay + geo.a.pos.get(it.id) * geo.ah, h: geo.ah - 4 });
+  if (p.song && L.length + p.ovl.length) out.push({ k: 'song', id: 'song', item: p.song, t0: 0, t1: projDur(), y: geo.ay + geo.a.n * geo.ah, h: geo.ah - 4 });
   return out;
 }
 
@@ -115,6 +120,7 @@ function paint() {
     const w = Math.max(2, x1 - x0 - (r.k === 'main' ? 2 : 1));
     if (r.k === 'main') drawMain(r, x0, w);
     else if (r.k === 'ovl') drawBar(r, x0, w, COLORS[r.item.type] || '#666', ovlLabel(r.item));
+    else if (r.k === 'song') drawSong(r, x0, w);
     else drawAudio(r, x0, w);
   }
   // botón de transición entre clips y botón «+»
@@ -155,9 +161,7 @@ function drawMain(r, x0, w) {
     for (let x = x0 + Math.floor((xs - x0) / tw) * tw; x < xe; x += tw) {
       const src = c.kind === 'image' ? 0 : c.in + ((x + tw / 2 - x0) / S.pps) * c.speed;
       while (j < th.length - 1 && Math.abs(th[j + 1].t - src) <= Math.abs(th[j].t - src)) j++; // van en orden
-      const im = th[j].img; if (!im.naturalWidth) continue;
-      const s = Math.max(tw / im.naturalWidth, hh / im.naturalHeight);
-      ctx.drawImage(im, x + (tw - im.naturalWidth * s) / 2, y + (hh - im.naturalHeight * s) / 2, im.naturalWidth * s, im.naturalHeight * s);
+      drawThumb(ctx, th[j], x, y, tw + 0.5, hh);
     }
   }
   const mute = c.mute && c.kind === 'video', txt = c.speed !== 1 && c.kind === 'video' ? String(c.speed).replace('.', ',') + 'x' : '';
@@ -173,9 +177,13 @@ function ovlLabel(o) { return o.type === 'text' ? 'T  ' + o.text.replace(/\n/g, 
 function tag(txt, x0, w, y, col = '#fff', back = null) { const tw = ctx.measureText(txt).width, st = Math.max(vw * 0.8, tw + 60); for (let x = x0 + 7; x < x0 + w && x < cb; x += st) if (x > ca - st) { if (back) { ctx.fillStyle = back; ctx.fillRect(x - 4, y - 2.5, tw + 8, 17); } ctx.fillStyle = col; ctx.fillText(txt, x, y); } }
 function drawBar(r, x0, w, col, label) {
   ctx.save(); rr(x0, r.y, w, r.h, 6); ctx.fillStyle = col; ctx.fill(); ctx.clip();
-  if (r.item.type === 'media') { const rec = S.media.get(r.item.mid), im = rec?.thumbImgs?.[0]?.img; if (im && im.naturalWidth) { const s = r.h / im.naturalHeight; ctx.globalAlpha = 0.85; ctx.drawImage(im, x0, r.y, im.naturalWidth * s, r.h); ctx.globalAlpha = 1; } }
+  if (r.item.type === 'media') { const rec = S.media.get(r.item.mid), q = thumbNear(rec, r.item.in); if (q) { ctx.globalAlpha = 0.85; drawThumb(ctx, q, x0, r.y, r.h * clamp((rec.w || 1) / (rec.h || 1), 0.56, 1.78), r.h); ctx.globalAlpha = 1; } }
   ctx.fillStyle = '#fff'; ctx.font = '600 13px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
   tag(label, x0, w, r.y + r.h / 2 + 0.5); ctx.restore();
+}
+function drawSong(r, x0, w) { // la canción entera: no está en el vídeo, se pone en Edits. Por eso va solo con el borde
+  ctx.save(); rr(x0 + 1, r.y + 1, w - 2, r.h - 2, 6); ctx.fillStyle = 'rgba(148,84,111,.24)'; ctx.fill(); ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = '#c27d99'; ctx.stroke(); ctx.setLineDash([]); ctx.clip();
+  ctx.font = '600 12px -apple-system,sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; tag(`♪  ${r.item.title} · entera, en Edits`, x0, w, r.y + r.h / 2 + 0.5, '#f1d3de'); ctx.restore();
 }
 function drawAudio(r, x0, w) {
   const a = r.item, rec = S.media.get(a.mid);
@@ -207,9 +215,9 @@ function paintOrder() {
   const v = g.x < 44 ? 5 : g.x > vw - 44 ? -5 : 0; if (v) g.base = clamp(g.base + v, g.lo, g.hi); // junto a los bordes, la fila avanza sola
   g.to = clamp(Math.round((g.x - g.base) / CELL - 0.5), 0, L.length - 1);
   const cell = (c, x, s) => {
-    const th = S.media.get(c.mid)?.thumbImgs, at = c.kind === 'image' ? 0 : (c.in + c.out) / 2, im = th?.length && th.reduce((b, q) => (Math.abs(q.t - at) < Math.abs(b.t - at) ? q : b)).img, bx = x + off + (CELL - s) / 2, y = MAIN_Y + (MAIN_H - s) / 2;
+    const q = thumbNear(S.media.get(c.mid), c.kind === 'image' ? 0 : (c.in + c.out) / 2), bx = x + off + (CELL - s) / 2, y = MAIN_Y + (MAIN_H - s) / 2;
     ctx.save(); rr(bx, y, s, s, 10); ctx.fillStyle = UI.clip; ctx.fill(); ctx.clip();
-    if (im?.naturalWidth) { const k = Math.max(s / im.naturalWidth, s / im.naturalHeight), w = im.naturalWidth * k, h = im.naturalHeight * k; ctx.drawImage(im, bx + (s - w) / 2, y + (s - h) / 2, w, h); } ctx.restore(); return [bx, y, s];
+    drawThumb(ctx, q, bx, y, s, s); ctx.restore(); return [bx, y, s];
   };
   for (const c of L) if (c.id !== g.id) { const x = g.base + (i >= g.to ? i + 1 : i) * CELL, q = lerp(g.pos.get(c.id) ?? x, x, 0.28); g.pos.set(c.id, q); cell(c, q, 56); i++; }
   const me = L.find((c) => c.id === g.id); if (me) { const [x, y, s] = cell(me, g.x - CELL / 2, 66); ctx.strokeStyle = UI.acc; ctx.lineWidth = 2; rr(x, y, s, s, 10); ctx.stroke(); }
@@ -243,9 +251,9 @@ const copy = (o) => JSON.parse(JSON.stringify(o));
 function begin(x, y, mouse) {
   const hh = hit(x, y);
   if (hh && hh.type === 'handle') { G = { mode: 'trim', side: hh.side, r: hh.r, x0: x, orig: copy(hh.r.item) }; return true; }
-  const r = hh && hh.type === 'item' && hh.r.k !== 'main' ? hh.r : null;
+  const r = hh && hh.type === 'item' && !/main|song/.test(hh.r.k) ? hh.r : null;
   if (r && S.sel && r.id === S.sel.id && (mouse || (r.t1 - r.t0) * S.pps < vw * 0.6)) { G = { mode: 'move', r, x0: x, orig: copy(r.item) }; return true; }
-  const g = (G = { mode: 'tap', x0: x, y0: y, moved: false }), clip = hh && hh.type === 'item' && !r && S.project.main.length > 1 ? hh.r : null;
+  const g = (G = { mode: 'tap', x0: x, y0: y, moved: false }), clip = hh && hh.type === 'item' && hh.r.k === 'main' && S.project.main.length > 1 ? hh.r : null;
   if (clip) g.wait = setTimeout(() => { if (G === g && !g.moved) startOrder(clip, g.x0); }, 330);
   if (r) g.wait = setTimeout(() => { if (G !== g || g.moved) return; if (!S.sel || S.sel.id !== r.id) select({ k: r.k, id: r.id }); G = { mode: 'move', r, x0: x, orig: copy(r.item) }; sc.style.overflowX = 'hidden'; navigator.vibrate?.(12); draw(); }, 330);
   return false;
@@ -257,7 +265,7 @@ function drop() { // fin de un gesto: todo vuelve a su sitio
   draw();
 }
 function snapT(t, ignoreId, main = false) { // imán con el cabezal y con los bordes de los demás elementos
-  const cands = [S.t, 0]; for (const r of rects()) if (r.id !== ignoreId && !(main && r.k === 'main')) cands.push(r.t0, r.t1);
+  const cands = [S.t, 0]; for (const r of rects()) if (r.id !== ignoreId && r.k !== 'song' && !(main && r.k === 'main')) cands.push(r.t0, r.t1);
   let best = t, bd = 9 / S.pps; for (const c of cands) if (Math.abs(c - t) < bd) { bd = Math.abs(c - t); best = c; }
   return best;
 }
@@ -287,13 +295,18 @@ function moveTo(x) {
   changed();
   if (G.mode === 'trim' && k !== 'aud') { const r = rects().find((q) => q.id === it.id); if (r) peek(G.side === 'L' ? r.t0 + 1e-3 : (k === 'main' ? r.e.end : r.t1) - 0.02); } // la vista previa enseña justo dónde cae el corte
 }
+// lo que se abre al tocar la línea de tiempo aparece debajo del dedo: el «click» que manda después el navegador no es para eso
+function noGhost() {
+  const f = (e) => { e.stopPropagation(); e.preventDefault(); }; addEventListener('click', f, { capture: true, once: true }); setTimeout(() => removeEventListener('click', f, true), 350);
+}
 function end(x, y) {
   if (!G) return;
   if (G.mode === 'tap' && !G.moved) {
     clearTimeout(G.wait); const hh = hit(x, y);
     if (!hh) select(null);
+    else if (hh.type === 'item' && hh.r.k === 'song') { noGhost(); TL.onTapSong?.(); }
     else if (hh.type === 'item') select({ k: hh.r.k, id: hh.r.id });
-    else if (hh.type === 'tr') TL.onTapTransition && TL.onTapTransition(hh.i);
+    else if (hh.type === 'tr') { noGhost(); TL.onTapTransition?.(hh.i); }
     else if (hh.type === 'add') TL.onTapAdd && TL.onTapAdd();
   } else if (G.mode === 'order') { G.x = x; endOrder(); }
   drop();

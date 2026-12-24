@@ -1,11 +1,12 @@
 // Exportación en máxima calidad: renderizado fotograma a fotograma + WebCodecs (H.264/HEVC + AAC) en MP4.
-import { S, h, icon, $, toast, fmt, fmtBytes, canvasSize, projDur, clamp, changed, IN_CLAUDE } from './core.js';
+import { S, h, icon, $, toast, fmt, fmtBytes, canvasSize, projDur, clamp, touch, changed, sleep, IN_CLAUDE } from './core.js';
 import { openSheet, closeSheet, seg, slider, note, label, toggle, btn, btns } from './kit.js';
 import { MB, loadMB, getAudioBuffer, warmImage, imageNow, dropImage, holdImages, seekEl } from './media.js';
 import { drawFrame, visualsAt, frameState, loadFonts, effAdj, shownSize } from './render.js';
 import { isNeutral } from './gl.js';
 import { ac, audioItems, mayClip, schedule, makeMaster, render, RATE } from './sound.js';
 import { previewSource, syncVideos, viewT, pause } from './player.js';
+import { samples, swapSamples, steps, toEdits, MAX } from './whole.js';
 
 const RES = [[720, '720p'], [1080, '1080p'], [1440, '2K'], [2160, '4K']];
 export function videoBitrate(w, hh, fps, q, codec, mbps) {
@@ -50,18 +51,24 @@ export function openExport() {
     const rest = h('div'), setD = (v) => { direct = v; tg.refresh(); rest.style.display = v ? 'none' : ''; upd(); }, tg = toggle('Copia directa', () => direct, (v) => setD(v), { undo: false });
     const dBox = h('div', { style: { display: 'none' } }, btns(tg), note('No has cambiado la imagen: se copia tal cual, sin perder nada de calidad y en segundos.'));
     const codecSeg = seg([['avc', 'H.264, compatible'], ['hevc', 'HEVC, pesa menos']], e.codec, set('codec')), more = h('div'), open = btn('Más opciones', () => { more.style.display = ''; open.remove(); }, 'sm', icon('dn'));
-    b.append(dBox, rest);
-    rest.append(label('Resolución'), seg(RES, e.res, set('res')), note('1080p para Instagram y TikTok; 4K para tu galería.'),
+    // la canción entera se pone después, en Edits; si lo que hay es una muestra, se ofrece cambiarla
+    const songBox = h('div'), tip = note(''), row = (t, s, x) => h('div', { class: 'xsong' }, icon('music'), h('div', { class: 'tx' }, h('b', {}, t), h('span', {}, s)), x);
+    const songs = () => { const g = p.song, m = !g && samples()[0]; tip.textContent = g ? 'Mejor 4K: Edits vuelve a exportar el vídeo y así no pierde detalle.' : '1080p para Instagram y TikTok; 4K para tu galería.';
+      songBox.replaceChildren(g ? row(g.title, T > MAX ? `Se pone en Edits. Si lo descargas de allí, la canción solo entra en vídeos de hasta ${MAX} s.` : 'Se pone en Edits: el vídeo sale de aquí sin ella.', h('button', { class: 'ibtn mut', 'aria-label': 'Quitar ' + g.title, onclick: () => { touch(); delete p.song; changed(); songs(); } }, icon('close')))
+        : m ? row(m.meta?.title || m.name, 'Es una muestra de 30 s, pensada para escuchar.', btn('Usar entera', () => { swapSamples(); songs(); })) : ''); };
+    songs(); b.append(songBox, dBox, rest);
+    rest.append(label('Resolución'), seg(RES, e.res, set('res')), tip,
       label('Fotogramas por segundo'), seg([24, 25, 30, 50, 60].map((v) => [v, String(v)]), e.fps, set('fps')), open, more);
     more.append(label('Calidad'), seg([['high', 'Alta'], ['max', 'Máxima'], ['custom', 'A medida']], e.q, set('q')), custom, label('Formato del archivo'), codecSeg,
       btns(toggle('Modo compatible', () => e.mode === 'compat', (v) => { e.mode = v ? 'compat' : 'auto'; changed(); }, { undo: false })), note('Úsalo solo si un vídeo sale con colores raros o la exportación falla: es más lento.'));
     if (e.q === 'max' && e.codec === 'avc' && e.mode !== 'compat') more.style.display = 'none'; else open.remove(); // lo que ya está al máximo no estorba
     foot.append(info, btn('Exportar vídeo', () => { closeSheet(); runExport({ ...e, direct }); }, 'main wide'));
     upd();
-    if (d) directStart(d).then((r) => { if (!r) return; r.input.dispose?.(); dBox.style.display = ''; if (d.rec.blind || (Math.min(d.rec.w, d.rec.h) <= e.res && (d.rec.codec === 'avc' || e.codec === 'hevc'))) setD(true); }).catch(() => {});
+    const calm = MB ? Promise.resolve() : sleep(380); // la primera vez, el exportador se carga cuando el panel ya ha terminado de subir
+    if (d) calm.then(() => directStart(d)).then((r) => { if (!r) return; r.input.dispose?.(); dBox.style.display = ''; if (d.rec.blind || (Math.min(d.rec.w, d.rec.h) <= e.res && (d.rec.codec === 'avc' || e.codec === 'hevc'))) setD(true); }).catch(() => {});
     const hv = codecSeg.children[1], off = () => { hv.disabled = true; hv.style.opacity = 0.35; if (e.codec === 'hevc') { e.codec = 'avc'; codecSeg.paint('avc'); upd(); } };
     if (caps.hevc === false) off(); // HEVC solo se ofrece si el dispositivo sabe crearlo
-    else if (caps.hevc === null) loadMB().then((m) => m && m.canEncodeVideo('hevc', { width: 1920, height: 1080 })).then((ok) => { caps.hevc = !!ok; if (!ok) off(); }).catch(off);
+    else if (caps.hevc === null) calm.then(loadMB).then((m) => m && m.canEncodeVideo('hevc', { width: 1920, height: 1080 })).then((ok) => { caps.hevc = !!ok; if (!ok) off(); }).catch(off);
   }, { over: true });
 }
 
@@ -303,7 +310,7 @@ async function runRealtime(cfg, W, H) {
 
 // ---------- resultado ----------
 function showResult(file, m) {
-  const ex = $('#exp'); ex.innerHTML = ''; ex.classList.add('on');
+  const ex = $('#exp'); ex.innerHTML = ''; ex.classList.add('on'); ex.classList.toggle('song', !!S.project?.song);
   const url = URL.createObjectURL(file);
   const v = h('video', { src: url, controls: true, playsinline: true, loop: true });
   const canShare = !IN_CLAUDE && matchMedia('(pointer: coarse)').matches && !!(navigator.canShare && navigator.canShare({ files: [file] })); // en ordenador, descarga directa
@@ -314,10 +321,11 @@ function showResult(file, m) {
     catch (e) { if (e && e.code === 'declined') return; toast(e && e.code === 'host_unavailable' ? 'Abre Corte en el navegador para guardar el vídeo' : 'No se pudo guardar: ' + ((e && e.message) || e)); }
   };
   const save = async () => { try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') toast('No se pudo abrir el menú de compartir'); } };
-  const two = canShare || viaClaude, a = h('a', { href: url, download: file.name, class: 'btn wide' + (two ? '' : ' main'), style: { textDecoration: 'none', color: two ? 'inherit' : '' } }, 'Descargar');
+  const song = S.project?.song, two = canShare || viaClaude, a = h('a', { href: url, download: file.name, class: 'btn wide' + (two ? '' : ' main'), style: { textDecoration: 'none', color: two ? 'inherit' : '' } }, 'Descargar');
   const leave = () => { v.pause(); v.removeAttribute('src'); v.load(); setTimeout(() => URL.revokeObjectURL(url), 60e3); ex.classList.remove('on'); ex.replaceChildren(); };
   ex.append(h('div', { class: 'wrap' }, v, h('div', {}, h('b', { style: { fontSize: '18px' } }, 'Vídeo listo'), h('div', { class: 'mut', style: { fontSize: '13px', marginTop: '4px' } },
     [`${m.W} × ${m.H}`, `${m.fps} fps`, m.direct ? 'imagen original' : m.vb ? Math.round(m.vb / 1e6) + ' Mbps' : null, m.codec === 'avc' ? null : m.codec === 'hevc' ? 'HEVC' : m.codec, fmtBytes(file.size)].filter(Boolean).join(' · ')))),
-  h('div', { class: 'acts' }, viaClaude ? btn('Guardar vídeo', saveClaude, 'main wide') : canShare ? btn('Guardar o compartir', save, 'main wide') : '', viaClaude ? '' : a, btn('Volver al editor', leave, 'wide')),
-  two ? h('div', { class: 'note', style: { textAlign: 'center', margin: '10px 0 0' } }, 'Elige «Guardar vídeo» para tenerlo en Fotos.') : '');
+  song ? h('div', { class: 'xnext' }, h('b', {}, `Ahora, «${song.title}» entera`), steps(two ? 'Guarda el vídeo en Fotos.' : 'Descarga el vídeo y pásalo al móvil.', 'En Edits, crea un proyecto con él, toca Audio y pega el nombre de la canción.', 'Deslízala hasta tu parte y expórtalo o compártelo en Instagram.')) : '',
+  h('div', { class: 'acts' }, viaClaude ? btn('Guardar vídeo', saveClaude, 'main wide') : canShare ? btn('Guardar o compartir', save, 'main wide') : '', viaClaude || (song && canShare) ? '' : a, song ? btn('Copiar el nombre y abrir Edits', () => toEdits(song), 'wide') : '', btn('Volver al editor', leave, 'wide')),
+  two && !song ? h('div', { class: 'note', style: { textAlign: 'center', margin: '10px 0 0' } }, 'Elige «Guardar vídeo» para tenerlo en Fotos.') : '');
 }

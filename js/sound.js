@@ -31,10 +31,15 @@ function wav(pcm, from = 0, to = pcm.data.length) { // de muestras a un archivo 
   v.setUint32(28, pcm.rate * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
   return URL.createObjectURL(new Blob([v, pcm.data.subarray(from, to)], { type: 'audio/wav' }));
 }
+const fill = (d, j, L, R, i, end) => { for (; i < end; i++) { const l = L[i], r = R[i]; d[j++] = l >= 1 ? 32767 : l <= -1 ? -32768 : l * 32767; d[j++] = r >= 1 ? 32767 : r <= -1 ? -32768 : r * 32767; } };
+const sides = (buf) => [buf.getChannelData(0), buf.getChannelData(buf.numberOfChannels > 1 ? 1 : 0)];
 export function toPcm(buf, a = 0, b = buf.duration) { // de coma flotante a 16 bits, con los dos canales entrelazados
-  const i0 = Math.max(0, Math.floor(a * buf.sampleRate)), n = Math.max(0, Math.min(buf.length, Math.ceil(b * buf.sampleRate)) - i0), L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L, d = new Int16Array(n * 2);
-  for (let i = 0, j = 0, k = i0; i < n; i++, k++) { const l = L[k], r = R[k]; d[j++] = l >= 1 ? 32767 : l <= -1 ? -32768 : l * 32767; d[j++] = r >= 1 ? 32767 : r <= -1 ? -32768 : r * 32767; }
+  const i0 = Math.max(0, Math.floor(a * buf.sampleRate)), n = Math.max(0, Math.min(buf.length, Math.ceil(b * buf.sampleRate)) - i0), d = new Int16Array(n * 2); fill(d, 0, ...sides(buf), i0, i0 + n);
   return { a: i0 / buf.sampleRate, b: (i0 + n) / buf.sampleRate, data: d, rate: buf.sampleRate };
+}
+async function toPcmCalm(buf, hurry) { // lo mismo por partes, para no trabar la pantalla. hurry: ya se está esperando
+  const n = buf.length, d = new Int16Array(n * 2), [L, R] = sides(buf), step = buf.sampleRate * 6; for (let i = 0; i < n; i += step) { fill(d, i * 2, L, R, i, Math.min(n, i + step)); if (i + step < n && !hurry()) await pause(); }
+  return { a: 0, b: buf.duration, data: d, rate: buf.sampleRate };
 }
 let hush = null;
 export const hushUrl = () => (hush ||= wav({ data: new Int16Array(2 * 2400), rate: RATE })); // 50 ms de silencio, para conseguir el permiso con el toque
@@ -65,7 +70,7 @@ function cue(v, t) {
     o.play().then(() => { free = true; }, (e) => { if (voice !== v || v.n !== n || e.name === 'AbortError') return; if (e.name === 'NotAllowedError') { free = false; voice = null; if (v.tries > 2 && ++sulks > 1) files = false; v.onfail?.(); } else miss(); }); // hace falta otro toque
     look(v, n);
   };
-  const p = v.tape.pcm(t); p?.then ? p.then((q) => (q ? go(q) : miss()), miss) : go(p);
+  const p = v.tape.pcm(t, v.b); p?.then ? p.then((q) => (q ? go(q) : miss()), miss) : go(p);
 }
 function look(v, n) { // empieza de verdad cuando el tiempo se mueve
   if (voice !== v || v.n !== n) return; const o = out, q = performance.now();
@@ -107,7 +112,7 @@ function watch(v) { // avisa al llegar al final del trozo
   clearTimeout(v.timer); if (voice !== v || !v.on) return; const t = timeOf(v) ?? v.a, left = v.b - t, q = performance.now();
   if (v.w) {
     if (t > v.seen + 1e-3) { v.seen = t; v.seenAt = q; if (t - v.c > 5) v.tries = 0; } else if (q - v.seenAt > 1600 && left > 0.1) { v.c = t; return fail(v, v.n); } // se ha quedado parado sin avisar: se retoma ahí
-    if (!v.next && v.w.b < v.b - 0.06 && v.w.b - t < 12) { v.next = true; v.tape.pcm(v.w.b)?.then?.(null, () => {}); } // el tramo siguiente se va preparando
+    if (!v.next && v.w.b < v.b - 0.06 && v.w.b - t < 12) { v.next = true; v.tape.pcm(v.w.b, v.b)?.then?.(null, () => {}); } // el tramo siguiente se va preparando
   }
   if (left <= 0.012) return finish(v); v.timer = setTimeout(() => watch(v), clamp(left * 1000 - 6, 8, 400));
 }
@@ -118,9 +123,11 @@ export const leadTime = () => (files ? lag / 1000 : 0.06); // para que lo que se
 
 // ---------- una canción ----------
 export function songTape(ab) {
-  const total = ab.duration, whole = total <= 140; let pcm = null;
+  const total = ab.duration; let pcm = null;
   return {
-    pcm(t) { if (!pcm || t < pcm.a || t > pcm.b - 0.05) pcm = whole ? toPcm(ab) : toPcm(ab, Math.max(0, t - 2), Math.min(total, t + 100)); return pcm; }, // las largas, por tramos
+    pcm(t, b = t) { // solo el trozo que va a sonar y un poco más, así saltar a otra parte de una canción larga es inmediato; si es muy largo, por tramos
+      const end = Math.min(total, Math.max(t + 12, Math.min(b, t + 100)) + 1); if (!pcm || t < pcm.a || pcm.b < Math.min(end, b + 0.5) - 0.01) pcm = toPcm(ab, Math.max(0, t - 1), end); return pcm;
+    },
     nodes(c, a, b, at) { const s = c.createBufferSource(); s.buffer = ab; s.connect(c.destination); s.start(at, a, Math.max(0.01, b - a)); return [s]; },
   };
 }
@@ -176,21 +183,22 @@ export function schedule(c, dest, items, t0, T, at, bufOf, until = T) {
 export async function render(items, bufOf, a, b, T) {
   const off = new Off(2, Math.max(1, Math.ceil((b - a) * RATE)), RATE); schedule(off, off.destination, items, a, T, 0, bufOf, b);
   const buf = await new Promise((res, rej) => { off.oncomplete = (e) => res(e.renderedBuffer); const p = off.startRendering(); p?.then?.(res, rej); });
-  return mayClip(items) ? limit(buf) : buf;
+  return mayClip(items) ? await limit(buf) : buf;
 }
 // Si la suma de sonidos se pasa del máximo, baja solo esos picos (con 5 ms de antelación y suavemente). Si no, no toca nada
-function limit(buf, top = 0.985) {
+async function limit(buf, top = 0.985) {
   const n = buf.length, B = 48, m = Math.ceil(n / B), g = new Float32Array(m + 1).fill(1), w = g.slice(), nc = buf.numberOfChannels; let over = false; // por bloques de 1 ms
   for (let c = 0; c < nc; c++) for (let b = 0, i = 0, d = buf.getChannelData(c); b < m; b++) {
     const z = Math.min(n, i + B); let hi = 0, lo = 0; for (; i < z; i++) { const v = d[i]; if (v > hi) hi = v; else if (v < lo) lo = v; }
     const pk = Math.max(hi, -lo); if (pk > top) { over = true; if (top / pk < g[b]) g[b] = top / pk; }
+    if (b % 8000 === 7999) await pause();
   }
   if (!over) return buf;
   for (let b = 0; b <= m; b++) if (g[b] < 1) for (let k = Math.max(0, b - 5); k <= Math.min(m, b + 1); k++) if (g[b] < w[k]) w[k] = g[b];
   for (let b = 1; b <= m; b++) w[b] = Math.min(w[b], w[b - 1] + (1 - w[b - 1]) * 0.012 + 1e-5); // recupera en unos 100 ms
   for (let b = m - 1; b >= 0; b--) w[b] = Math.min(w[b], w[b + 1] + 0.12); // y baja sin saltos
   for (let c = 0; c < nc; c++) for (let b = 0, d = buf.getChannelData(c); b < m; b++) {
-    const a = w[b], s = (w[b + 1] - a) / B; if (a === 1 && s === 0) continue; for (let i = b * B, z = Math.min(n, i + B), k = 0; i < z; i++, k++) d[i] = clamp(d[i] * (a + s * k), -1, 1);
+    if (b % 8000 === 7999) await pause(); const a = w[b], s = (w[b + 1] - a) / B; if (a === 1 && s === 0) continue; for (let i = b * B, z = Math.min(n, i + B), k = 0; i < z; i++, k++) d[i] = clamp(d[i] * (a + s * k), -1, 1);
   }
   return buf;
 }
@@ -204,7 +212,7 @@ export const mixTape = {
     const key = mixKey(), T = projDur(), fits = (m) => m && m.key === key && t >= m.pcm.a - 1e-3 && (t < m.pcm.b - 0.05 || m.pcm.b >= T - 0.05);
     if (fits(mix)) return mix.pcm; if (busy?.key === key && t >= busy.a && t < busy.b - 0.05) return busy.p;
     const a = T <= SPAN * 1.4 || t < SPAN / 2 ? 0 : Math.max(0, t - 3), b = T <= SPAN * 1.4 ? T : Math.min(T, a + SPAN), job = (busy = { key, a, b });
-    job.p = render(itemsAt, bufOf, a, b, T).then(async (buf) => { await pause(); const pcm = toPcm(buf); pcm.a += a; pcm.b += a; if (busy === job) { mix = { key, pcm }; busy = null; } return pcm; });
+    job.p = render(itemsAt, bufOf, a, b, T).then(async (buf) => { const pcm = await toPcmCalm(buf, () => S.playing); pcm.a += a; pcm.b += a; if (busy === job) { mix = { key, pcm }; busy = null; } return pcm; });
     job.p.catch(() => busy === job && (busy = null)); return job.p;
   },
   nodes(c, a, b, at) { const items = audioItems(); return schedule(c, mayClip(items) ? master(c) : c.destination, items, a, b, at, bufOf); },

@@ -171,12 +171,12 @@ function gradeStill(fr, adj, side) {
   const key = fr.still + '|' + side + '|' + ADJ_KEYS.map((k) => (adj[k] || 0).toFixed(3)).join();
   let e = graded.get(key);
   if (e && e.cv) { graded.delete(key); graded.set(key, e); return e.cv; }
-  const w = fr.el.width || fr.w, h = fr.el.height || fr.h, gc = grade(fr.el, w, h, adj, side, fr.opaque); if (!gc) return null;
+  const w = fr.el.width || fr.w, h = fr.el.height || fr.h, gc = grade(fr.el, w, h, adj, side, fr.opaque, fr.still); if (!gc) return null;
   if (!e) { graded.set(key, { cv: null }); if (!fr.now) return gc; } // la copia se hace a la segunda (no mientras se mueve un deslizador)
   const cv = document.createElement('canvas'); cv.width = gc.width; cv.height = gc.height; cv.getContext('2d').drawImage(gc, 0, 0); graded.set(key, { cv });
   while (graded.size > (cv.width * cv.height > 3e6 ? 2 : 6)) graded.delete(graded.keys().next().value); return cv;
 }
-export const clearCaches = () => { graded.clear(); stillBg.clear(); lastBg.id = null; };
+export const clearCaches = () => { graded.clear(); stillBg.clear(); layers.clear(); lastBg.id = null; };
 const IDLE = { a: 1, s: 1, dx: 0, dy: 0, r: 0, chars: 1 };
 const animOf = (src, c, local, dur, W, H) => (src.still && src.still(c) ? IDLE : animAt(c, local, dur, W, H));
 function drawVisual(ctx, W, H, c, local, fr, src, an, tx = {}) {
@@ -188,7 +188,7 @@ function drawVisual(ctx, W, H, c, local, fr, src, an, tx = {}) {
   if (c.kb) { const p = clamp(local / dur, 0, 1); k *= c.kb === 1 ? 1 + 0.14 * p : 1.14 - 0.14 * p; }
   let f = fr; const adj = effAdj(c);
   if (!isNeutral(adj)) {
-    const side = src.exact ? src.maxSide : Math.min(src.maxSide, Math.ceil(Math.max(g.w, g.h) / 64) * 64), gc = fr.still ? gradeStill(fr, adj, side) : grade(fr.el, fr.el.videoWidth || fr.el.width || fr.w, fr.el.videoHeight || fr.el.height || fr.h, adj, side, fr.opaque);
+    const side = src.exact ? src.maxSide : Math.min(src.maxSide, Math.ceil(Math.max(g.w, g.h) / 64) * 64), gc = fr.still ? gradeStill(fr, adj, side) : grade(fr.el, fr.el.videoWidth || fr.el.width || fr.w, fr.el.videoHeight || fr.el.height || fr.h, adj, side, fr.opaque, fr.rev);
     if (gc) f = { el: gc };
   }
   const rot = g.rot + an.r + (tx.r || 0), cx = g.cx + an.dx + (tx.dx || 0), cy = g.cy + an.dy + (tx.dy || 0);
@@ -277,17 +277,18 @@ function paintLayer(ctx, o, W, src, chars) {
   else if (o.type === 'song') drawSong(ctx, o, W, src);
 }
 // Sombras, contornos y brillos son caros: cada capa se dibuja una vez en su propia imagen y se reutiliza
-const layers = new WeakMap();
+const layers = new Map(); // por elemento; siguen valiendo al deshacer
+const keepLayer = (id, v) => { layers.set(id, v); if (layers.size > 30) { const k = layers.keys().next().value, c = layers.get(k)?.cv; if (c) c.width = c.height = 0; layers.delete(k); } return v; };
 function layerImage(ctx, o, W, H, src) {
-  const key = [W, o.scale, o.rot, !!o.flip, fontRev, o.type === 'text' ? [o.text, o.font, o.weight, o.italic, o.upper, o.size, o.color, o.align, o.spacing, o.stroke, o.strokeColor, o.bgMode, o.bgColor, o.shadow, o.glow].join('¦') : o.type === 'sticker' ? o.emoji + o.size : [o.title, o.artist, !!(o.artMid && src.img(o.artMid))].join('¦')].join('|');
-  const e = layers.get(o);
-  if (e && e.key === key) { if (e.cv) return e; } else { layers.set(o, { key }); if (!src.exact) return null; } // a la segunda vez igual, se guarda
+  const key = [W, o.scale, o.rot, !!o.flip, fontRev, o.type === 'text' ? [o.text, o.font, o.weight, o.italic, o.upper, o.size, o.color, o.align, o.spacing, o.stroke, o.strokeColor, o.bgMode, o.bgColor, o.shadow, o.glow].join('¦') : o.type === 'sticker' ? o.emoji + o.size : [o.title, o.artist, o.artMid, !!(o.artMid && src.img(o.artMid))].join('¦')].join('|');
+  const e = layers.get(o.id);
+  if (e && e.key === key) { if (e.cv) return e; } else { keepLayer(o.id, { key }); if (!src.exact) return null; } // a la segunda vez igual, se guarda
   const b = layerBox(ctx, o, W, H), px = (o.size || 0) * W * o.scale, m = o.type === 'song' ? b.h * 0.6 : px * (o.glow ? 1.3 : 0.7) + (o.stroke || 0) * px * 0.15 + 4, a = (o.rot * Math.PI) / 180;
   const bw = b.w + m * 2, bh = b.h + m * 2, w = Math.ceil(Math.abs(bw * Math.cos(a)) + Math.abs(bh * Math.sin(a))), h = Math.ceil(Math.abs(bw * Math.sin(a)) + Math.abs(bh * Math.cos(a)));
   if (w * h > W * H * 2.5) return null; // demasiado grande: se dibuja directamente
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const x = cv.getContext('2d'), cx = Math.round(w / 2), cy = Math.round(h / 2);
   x.translate(cx, cy); x.rotate(a); x.scale(o.flip ? -o.scale : o.scale, o.scale); paintLayer(x, o, W, src, 1);
-  const out = { key, cv, cx, cy }; layers.set(o, out); return out;
+  return keepLayer(o.id, { key, cv, cx, cy });
 }
 function drawLayer(ctx, W, H, o, t, src) {
   const an = animOf(src, o, t - o.start, o.dur, W, H), alpha = clamp((o.op ?? 1) * an.a, 0, 1); if (alpha <= 0) return;
